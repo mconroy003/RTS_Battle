@@ -1,0 +1,84 @@
+class_name RtsCamera
+extends Camera3D
+## Angled RTS camera. Pan with arrow keys, screen edges, or middle-mouse drag; scroll to zoom.
+
+const PITCH_DEG := 66.0
+const MIN_DISTANCE := 25.0
+const MAX_DISTANCE := 115.0
+const EDGE_PIXELS := 12.0
+const PAN_SPEED := 0.9  # map units per second, per unit of camera distance
+
+var focus := Vector2(30, 30)
+var distance := 60.0
+
+
+func _ready() -> void:
+	fov = 40.0
+	far = 600.0
+	apply()
+
+
+func _process(delta: float) -> void:
+	var dir := Vector2(
+		float(Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_LEFT)),
+		float(Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_UP)))
+	if DisplayServer.window_is_focused() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+		var m := get_viewport().get_mouse_position()
+		var size := get_viewport().get_visible_rect().size
+		if Rect2(Vector2.ZERO, size).has_point(m):
+			if m.x < EDGE_PIXELS: dir.x -= 1
+			elif m.x > size.x - EDGE_PIXELS: dir.x += 1
+			if m.y < EDGE_PIXELS: dir.y -= 1
+			elif m.y > size.y - EDGE_PIXELS: dir.y += 1
+	if dir != Vector2.ZERO:
+		focus += dir.normalized() * distance * PAN_SPEED * delta
+		apply()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_zoom_at(event.position, 0.88)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_zoom_at(event.position, 1.0 / 0.88)
+	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+		var before = screen_to_ground(event.position - event.relative)
+		var after = screen_to_ground(event.position)
+		if before != null and after != null:
+			focus += before - after
+			apply()
+
+
+func look_at_point(p: Vector2, dist := distance) -> void:
+	focus = p
+	distance = dist
+	apply()
+
+
+func apply() -> void:
+	var size := Simulation.MAP_SIZE
+	focus = Vector2(clampf(focus.x, 0, size.x), clampf(focus.y, 0, size.y))
+	distance = clampf(distance, MIN_DISTANCE, MAX_DISTANCE)
+	var pitch := deg_to_rad(PITCH_DEG)
+	position = Vector3(focus.x, distance * sin(pitch), focus.y + distance * cos(pitch))
+	look_at(Vector3(focus.x, 0, focus.y), Vector3.UP)
+
+
+## Where a screen point hits the ground (y = 0), or null if it points at the sky.
+func screen_to_ground(screen: Vector2) -> Variant:
+	var origin := project_ray_origin(screen)
+	var dir := project_ray_normal(screen)
+	if dir.y >= -0.0001:
+		return null
+	var hit := origin + dir * (-origin.y / dir.y)
+	return Vector2(hit.x, hit.z)
+
+
+func _zoom_at(screen: Vector2, factor: float) -> void:
+	var before = screen_to_ground(screen)
+	distance *= factor
+	apply()
+	var after = screen_to_ground(screen)
+	if before != null and after != null:
+		focus += before - after
+		apply()
