@@ -10,8 +10,8 @@ const SKIN := Color("e0b08a")
 
 
 static func build(body: Node3D, weapon: Node3D, type: String, team: int) -> void:
-	var main := Palette.mat(Palette.team_color(team))
-	var dark := Palette.mat(Palette.team_color(team, "dark"))
+	var main := Palette.mat(Palette.player_color(team))
+	var dark := Palette.mat(Palette.player_color(team, "dark"))
 	var wood := Palette.mat(WOOD)
 	var metal := Palette.mat(METAL)
 	var dmetal := Palette.mat(DARK_METAL)

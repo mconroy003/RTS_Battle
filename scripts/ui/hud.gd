@@ -1,24 +1,25 @@
 class_name Hud
 extends CanvasLayer
-## On-screen UI, built in code: economy readout, training panel, toasts, end screen.
-
-const PANEL_BG := Color(0.106, 0.125, 0.145, 0.92)
-const PANEL_LINE := Color(0.204, 0.243, 0.278)
-const MUTED := Color(0.6, 0.64, 0.66)
+## On-screen UI, built in code: economy readout, scoreboard, training panel, toasts,
+## in-game menu (F10) with settings, and the end screen.
 
 var game: Game
 var overlay: WorldOverlay
 var _gold: Label
 var _income: Label
 var _army: Label
+var _scoreboard: VBoxContainer
 var _training: Label
 var _bases: HBoxContainer
 var _queue: Label
 var _toasts: VBoxContainer
+var _menu: CenterContainer
 var _end_screen: CenterContainer
 var _end_label: Label
+var _again_btn: Button
 var _train_buttons := {}
 var _bases_key := ""
+var _score_timer := 0.0
 
 
 func _init(p_game: Game) -> void:
@@ -33,36 +34,36 @@ func _ready() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
-	# Economy, top left
-	var eco := _panel()
+	# Economy and scoreboard, top left
+	var eco := UiKit.panel()
 	eco.position = Vector2(16, 16)
 	root.add_child(eco)
-	var eco_box := VBoxContainer.new()
+	var eco_box := UiKit.vbox(4)
 	eco.add_child(eco_box)
-	_gold = _label("0 gold", 26, Palette.GOLD)
-	_income = _label("", 15, MUTED)
-	_army = _label("", 15, MUTED)
+	_gold = UiKit.label("0 gold", 26, Palette.GOLD)
+	_income = UiKit.label("", 15, UiKit.MUTED)
+	_army = UiKit.label("", 15, UiKit.MUTED)
 	for l in [_gold, _income, _army]:
 		eco_box.add_child(l)
+	eco_box.add_child(HSeparator.new())
+	_scoreboard = UiKit.vbox(2)
+	eco_box.add_child(_scoreboard)
 
 	# Training, bottom centre
-	var train := _panel()
+	var train := UiKit.panel()
 	train.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 16)
 	train.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	train.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	root.add_child(train)
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 8)
+	var col := UiKit.vbox(8)
 	train.add_child(col)
-	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 10)
+	var head := UiKit.hbox(10)
 	col.add_child(head)
-	_training = _label("", 15, Palette.GOLD)
+	_training = UiKit.label("", 15, Palette.GOLD)
 	head.add_child(_training)
 	_bases = HBoxContainer.new()
 	head.add_child(_bases)
-	var buttons := HBoxContainer.new()
-	buttons.add_theme_constant_override("separation", 8)
+	var buttons := UiKit.hbox(8)
 	col.add_child(buttons)
 	var keys := {"infantry": "Q", "ranged": "W", "heavy": "E", "hero": "R"}
 	for type in UnitTypes.ORDER:
@@ -75,64 +76,79 @@ func _ready() -> void:
 		b.pressed.connect(game.request_train.bind(type))
 		buttons.add_child(b)
 		_train_buttons[type] = b
-	_queue = _label("", 14, MUTED)
+	_queue = UiKit.label("", 14, UiKit.MUTED)
 	col.add_child(_queue)
 
-	# Controls help, bottom left
-	var help_panel := _panel()
-	help_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
-	help_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	# Menu button and controls help, top right
+	var right := UiKit.vbox(8)
+	right.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
+	right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	root.add_child(right)
+	var menu_btn := UiKit.button("Menu (F10)", toggle_menu)
+	menu_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	right.add_child(menu_btn)
+	var help_panel := UiKit.panel()
 	help_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	help_panel.add_child(_label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a base, then Q W E R: train\nRight-click with base selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, MUTED))
-	root.add_child(help_panel)
+	help_panel.add_child(UiKit.label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a base, then Q W E R: train\nRight-click with base selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, UiKit.MUTED))
+	right.add_child(help_panel)
 
 	# Toasts, top centre
-	_toasts = VBoxContainer.new()
+	_toasts = UiKit.vbox(6)
 	_toasts.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 16)
 	_toasts.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_toasts.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_toasts)
+
+	# In-game menu: settings + leave
+	_menu = CenterContainer.new()
+	_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_menu.visible = false
+	root.add_child(_menu)
+	var menu_col := UiKit.vbox(10)
+	_menu.add_child(menu_col)
+	var settings := SettingsPanel.new()
+	settings.closed.connect(toggle_menu)
+	menu_col.add_child(settings)
+	menu_col.add_child(UiKit.button("Leave game", game.leave_match))
 
 	# End screen
 	_end_screen = CenterContainer.new()
 	_end_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_end_screen.visible = false
 	root.add_child(_end_screen)
-	var end_panel := _panel()
+	var end_panel := UiKit.panel()
 	_end_screen.add_child(end_panel)
-	var end_box := VBoxContainer.new()
-	end_box.add_theme_constant_override("separation", 14)
+	var end_box := UiKit.vbox(14)
 	end_panel.add_child(end_box)
-	_end_label = _label("Victory", 44, Palette.GOLD)
+	_end_label = UiKit.label("Victory", 44, Palette.GOLD)
 	_end_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	end_box.add_child(_end_label)
-	var again := Button.new()
-	again.text = "Play again"
-	again.pressed.connect(game.start_game)
-	end_box.add_child(again)
+	_again_btn = UiKit.button("Play again", game.play_again, 220)
+	end_box.add_child(_again_btn)
+	end_box.add_child(UiKit.button("Main menu", game.leave_match, 220))
 
 
 func refresh() -> void:
 	var sim := game.sim
-	var team := Game.LOCAL_TEAM
-	var owned := sim.zones_of(team).size()
-	_gold.text = "%d gold" % int(sim.gold[team])
-	_income.text = "+%.1f per second · %d of %d territories" % [sim.income(team), owned, sim.zones.size()]
-	_army.text = "Army %d / %d · %d selected" % [sim.army_size(team), Simulation.POP_CAP, game.selected.size()]
+	var me := game.local_player
+	var owned := sim.zones_of(me).size()
+	_gold.text = "%d gold" % int(sim.gold.get(me, 0.0))
+	_income.text = "+%.1f per second · %d of %d territories" % [sim.income(me), owned, sim.zones.size()]
+	_army.text = "Army %d / %d · %d selected" % [sim.army_size(me), Simulation.POP_CAP, game.selected.size()]
 
 	var base := game.training_base()
 	_training.text = ("TRAINING AT %s" % base.name.to_upper()) if base != null else "NO BASES · CAPTURE A TERRITORY TO TRAIN"
 	for type in _train_buttons:
-		_train_buttons[type].disabled = not sim.can_train(team, type, base)
+		_train_buttons[type].disabled = not sim.can_train(me, type, base)
 
 	var key := ""
-	for z in sim.zones_of(team):
+	for z in sim.zones_of(me):
 		key += "%d:%d:%s," % [z.id, z.queue.size(), z == base]
 	if key != _bases_key:
 		_bases_key = key
 		for c in _bases.get_children():
 			c.queue_free()
-		for z in sim.zones_of(team):
+		for z in sim.zones_of(me):
 			var b := Button.new()
 			b.text = z.name + (" (%d)" % z.queue.size() if not z.queue.is_empty() else "")
 			b.toggle_mode = true
@@ -151,11 +167,38 @@ func refresh() -> void:
 			parts.append("%s %d%%" % [s.name, int(item.t / s.time * 100)] if i == 0 else s.name)
 		_queue.text = "Queue: " + "  ·  ".join(parts)
 
+	_score_timer -= get_process_delta_time()
+	if _score_timer <= 0.0:
+		_score_timer = 0.5
+		_refresh_scoreboard()
+
+
+func _refresh_scoreboard() -> void:
+	var sim := game.sim
+	for c in _scoreboard.get_children():
+		c.queue_free()
+	for slot in sim.players:
+		var row := UiKit.hbox(8)
+		var swatch := ColorRect.new()
+		swatch.color = Palette.player_color(slot)
+		swatch.custom_minimum_size = Vector2(12, 12)
+		swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(swatch)
+		var zones := sim.zones_of(slot).size()
+		var out := zones == 0 and sim.units_of(slot).is_empty()
+		var relation := "you" if slot == game.local_player else ("ally" if not sim.are_enemies(slot, game.local_player) else "")
+		var text := "%s%s · %s" % [game.player_name(slot), " (%s)" % relation if relation != "" else "", "defeated" if out else "%d territor%s" % [zones, "y" if zones == 1 else "ies"]]
+		row.add_child(UiKit.label(text, 13, UiKit.MUTED if out else Color.WHITE))
+		_scoreboard.add_child(row)
+
+
+func toggle_menu() -> void:
+	_menu.visible = not _menu.visible
+
 
 func toast(text: String) -> void:
-	var l := _label(text, 16, Color.WHITE)
-	var p := _panel()
-	p.add_child(l)
+	var p := UiKit.panel()
+	p.add_child(UiKit.label(text, 16))
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_toasts.add_child(p)
 	while _toasts.get_child_count() > 3:
@@ -167,34 +210,10 @@ func toast(text: String) -> void:
 			p.queue_free())
 
 
-func show_end(won: bool) -> void:
+func show_end(won: bool, can_replay: bool) -> void:
 	_end_label.text = "Victory" if won else "Defeat"
+	_again_btn.visible = can_replay
 	_end_screen.visible = true
-
-
-func hide_end() -> void:
-	_end_screen.visible = false
-
-
-func _panel() -> PanelContainer:
-	var p := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = PANEL_BG
-	sb.border_color = PANEL_LINE
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(12)
-	p.add_theme_stylebox_override("panel", sb)
-	return p
-
-
-func _label(text: String, size: int, color: Color) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", size)
-	l.add_theme_color_override("font_color", color)
-	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return l
 
 
 func _tooltip(type: String) -> String:

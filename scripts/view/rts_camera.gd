@@ -1,20 +1,22 @@
 class_name RtsCamera
 extends Camera3D
 ## Angled RTS camera. Pan with arrow keys, screen edges, or middle-mouse drag; scroll to zoom.
+## Edge-scroll size and pan speed come from Settings.
 
 const PITCH_DEG := 66.0
 const MIN_DISTANCE := 25.0
-const MAX_DISTANCE := 115.0
-const EDGE_PIXELS := 12.0
+const MAX_DISTANCE := 150.0
 const PAN_SPEED := 0.9  # map units per second, per unit of camera distance
 
 var focus := Vector2(30, 30)
 var distance := 60.0
+var map_size := Vector2(100, 60)
 
 
 func _ready() -> void:
+	Settings.load_settings()
 	fov = 40.0
-	far = 600.0
+	far = 800.0
 	apply()
 
 
@@ -22,16 +24,17 @@ func _process(delta: float) -> void:
 	var dir := Vector2(
 		float(Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_LEFT)),
 		float(Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_UP)))
-	if DisplayServer.window_is_focused() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+	var edge := Settings.edge_pan_pixels
+	if edge > 0 and DisplayServer.window_is_focused() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
 		var m := get_viewport().get_mouse_position()
 		var size := get_viewport().get_visible_rect().size
 		if Rect2(Vector2.ZERO, size).has_point(m):
-			if m.x < EDGE_PIXELS: dir.x -= 1
-			elif m.x > size.x - EDGE_PIXELS: dir.x += 1
-			if m.y < EDGE_PIXELS: dir.y -= 1
-			elif m.y > size.y - EDGE_PIXELS: dir.y += 1
+			if m.x < edge: dir.x -= 1
+			elif m.x > size.x - edge: dir.x += 1
+			if m.y < edge: dir.y -= 1
+			elif m.y > size.y - edge: dir.y += 1
 	if dir != Vector2.ZERO:
-		focus += dir.normalized() * distance * PAN_SPEED * delta
+		focus += dir.normalized() * distance * PAN_SPEED * Settings.pan_speed * delta
 		apply()
 
 
@@ -56,12 +59,12 @@ func look_at_point(p: Vector2, dist := distance) -> void:
 
 
 func apply() -> void:
-	var size := Simulation.MAP_SIZE
-	focus = Vector2(clampf(focus.x, 0, size.x), clampf(focus.y, 0, size.y))
+	focus = Vector2(clampf(focus.x, 0, map_size.x), clampf(focus.y, 0, map_size.y))
 	distance = clampf(distance, MIN_DISTANCE, MAX_DISTANCE)
 	var pitch := deg_to_rad(PITCH_DEG)
 	position = Vector3(focus.x, distance * sin(pitch), focus.y + distance * cos(pitch))
-	look_at(Vector3(focus.x, 0, focus.y), Vector3.UP)
+	if is_inside_tree():
+		look_at(Vector3(focus.x, 0, focus.y), Vector3.UP)
 
 
 ## Where a screen point hits the ground (y = 0), or null if it points at the sky.

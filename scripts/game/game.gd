@@ -1,14 +1,17 @@
 class_name Game
 extends Node3D
-## Root of a match. Owns the Simulation, steps it at a fixed rate, and keeps the 3D views,
-## input and HUD in sync with it. Local player input becomes commands; for multiplayer the
-## host will collect commands from every player and apply them the same way.
+## Root of a match. Works in three modes, all set up from the Net roster:
+##   offline - runs the Simulation locally, computer players included
+##   host    - same, plus applies clients' commands and broadcasts snapshots
+##   client  - never runs the rules; sends commands and mirrors the host's snapshots
+## Views interpolate between updates (sim ticks or snapshots) so movement stays smooth.
 
-const LOCAL_TEAM := 0
-const AI_TEAM := 1
+const SNAPSHOT_EVERY := 2  # ticks per snapshot: 30 Hz sim -> 15 Hz network updates
 
 var sim: Simulation
-var ai: AiPlayer
+var local_player := 0
+var is_client := false
+var ais := {}  # player slot -> AiPlayer (host/offline only)
 var camera: RtsCamera
 var input: InputController
 var hud: Hud
@@ -24,6 +27,9 @@ var attack_move_armed := false
 
 var _pending: Array[Dictionary] = []
 var _accum := 0.0
+var _since_update := 0.0
+var _update_interval := Simulation.TICK
+var _tick_count := 0
 var _match_root: Node3D
 var _arrows := {}  # shot id -> Node3D
 var _rally_flag: Node3D
@@ -32,33 +38,26 @@ var _rally_mat: StandardMaterial3D
 
 
 func _ready() -> void:
-	WorldBuilder.build(self)
+	if Net.roster.is_empty():
+		Net.start_offline(Settings.player_name, 1)  # e.g. launched straight into this scene
+	Net.in_game = true
+	local_player = Net.my_slot
+	is_client = Net.mode == Net.Mode.CLIENT
+	_update_interval = Simulation.TICK * (SNAPSHOT_EVERY if is_client else 1)
+
+	var map := MapDef.for_players(Net.roster.size())
+	WorldBuilder.build(self, map)
 	camera = RtsCamera.new()
+	camera.map_size = map.size
 	add_child(camera)
 	input = InputController.new(self)
 	add_child(input)
 	hud = Hud.new(self)
 	add_child(hud)
 	_build_rally_marker()
-	start_game()
-
-
-func start_game() -> void:
-	if _match_root != null:
-		_match_root.free()
 	_match_root = Node3D.new()
 	_match_root.name = "Match"
 	add_child(_match_root)
-	unit_views.clear()
-	zone_views.clear()
-	_arrows.clear()
-	selected.clear()
-	groups.clear()
-	_pending.clear()
-	base_focused = false
-	attack_move_armed = false
-	training_base_id = 0
-	_accum = 0.0
 
 	sim = Simulation.new()
 	sim.unit_spawned.connect(_on_unit_spawned)
@@ -66,27 +65,38 @@ func start_game() -> void:
 	sim.zone_captured.connect(_on_zone_captured)
 	sim.zone_under_attack.connect(_on_zone_under_attack)
 	sim.game_over.connect(_on_game_over)
-	sim.setup_skirmish()
-	ai = AiPlayer.new(sim, AI_TEAM)
+	sim.setup(map, Net.sim_roster(), not is_client)
+	_update_ais()
 	for z in sim.zones:
 		var zv := ZoneView.new()
 		_match_root.add_child(zv)
 		zv.setup(z)
 		zone_views.append(zv)
-	camera.look_at_point(sim.zones[0].pos + Vector2(14, 0), 52.0)
-	hud.hide_end()
+
+	var home := sim.zones[map.starts[Net.seats().find(local_player)]]
+	training_base_id = home.id
+	camera.look_at_point(home.pos + (map.size / 2.0 - home.pos).normalized() * 14.0, 52.0)
+
+	Net.command_received.connect(func(cmd: Dictionary) -> void: _pending.append(cmd))
+	Net.snapshot_received.connect(_on_snapshot)
+	Net.roster_changed.connect(_update_ais)
+	Net.disconnected.connect(_on_disconnected)
 
 
 func _process(delta: float) -> void:
-	_accum += delta
-	var steps := 0
-	while _accum >= Simulation.TICK and steps < 5:
-		_tick()
-		_accum -= Simulation.TICK
-		steps += 1
-	if steps == 5:
-		_accum = 0.0
-	_render(_accum / Simulation.TICK)
+	if is_client:
+		_since_update += delta
+	else:
+		_accum += delta
+		var steps := 0
+		while _accum >= Simulation.TICK and steps < 5:
+			_tick()
+			_accum -= Simulation.TICK
+			steps += 1
+		if steps == 5:
+			_accum = 0.0
+		_since_update = _accum
+	_render(clampf(_since_update / _update_interval, 0.0, 1.0))
 
 
 func _tick() -> void:
@@ -95,11 +105,24 @@ func _tick() -> void:
 	for cmd in _pending:
 		sim.apply_command(cmd)
 	_pending.clear()
-	for cmd in ai.think(Simulation.TICK):
-		sim.apply_command(cmd)
+	for slot in ais:
+		for cmd in ais[slot].think(Simulation.TICK):
+			sim.apply_command(cmd)
 	sim.step(Simulation.TICK)
 	for u in sim.units:
 		unit_views[u.id].end_tick(u)
+	_tick_count += 1
+	if Net.mode == Net.Mode.HOST and _tick_count % SNAPSHOT_EVERY == 0:
+		Net.broadcast_snapshot(sim.encode_snapshot())
+
+
+func _on_snapshot(snap: Dictionary) -> void:
+	for view in unit_views.values():
+		view.begin_tick()
+	sim.apply_snapshot(snap)
+	for u in sim.units:
+		unit_views[u.id].end_tick(u)
+	_since_update = 0.0
 
 
 func _render(alpha: float) -> void:
@@ -115,17 +138,33 @@ func _render(alpha: float) -> void:
 	hud.refresh()
 
 
+## Host/offline: computer players for AI seats, including players who left mid-game.
+func _update_ais() -> void:
+	if is_client or sim == null:
+		return
+	for slot in Net.roster:
+		var p: Dictionary = Net.roster[slot]
+		if p.ai and not ais.has(slot) and sim.players.has(slot):
+			ais[slot] = AiPlayer.new(sim, slot)
+			if not p.name.begins_with("Computer"):
+				toast("%s left. The computer takes over their army." % p.name.trim_suffix(" (left)"))
+
+
 # ---------------------------------------------------------------- player actions
 
-## Queue a command for the next simulation tick.
+## Send a command as the local player: straight into the sim, or to the host.
 func issue(cmd: Dictionary) -> void:
-	_pending.append(cmd)
+	cmd["player"] = local_player
+	if is_client:
+		Net.send_command(cmd)
+	else:
+		_pending.append(cmd)
 
 
 func request_train(type: String) -> void:
 	var base := training_base()
 	if base != null:
-		issue({"type": "train", "team": LOCAL_TEAM, "unit_type": type, "zone": base.id})
+		issue({"type": "train", "unit_type": type, "zone": base.id})
 
 
 func select_units(ids: Array, additive: bool) -> void:
@@ -133,7 +172,7 @@ func select_units(ids: Array, additive: bool) -> void:
 		selected.clear()
 	for id in ids:
 		var u := sim.get_unit(id)
-		if u != null and u.team == LOCAL_TEAM:
+		if u != null and u.owner == local_player:
 			selected[id] = true
 	if not selected.is_empty():
 		base_focused = false
@@ -146,7 +185,7 @@ func clear_selection() -> void:
 
 func focus_base(zone_id: int) -> void:
 	var z := sim.get_zone(zone_id)
-	if z == null or z.owner_team != LOCAL_TEAM:
+	if z == null or z.owner != local_player:
 		return
 	selected.clear()
 	training_base_id = zone_id
@@ -154,7 +193,7 @@ func focus_base(zone_id: int) -> void:
 
 
 func cycle_base() -> void:
-	var mine := sim.zones_of(LOCAL_TEAM)
+	var mine := sim.zones_of(local_player)
 	if mine.is_empty():
 		return
 	var i := mine.find(training_base())
@@ -165,14 +204,29 @@ func cycle_base() -> void:
 ## The base that Q/W/E/R train at. Falls back to the front base if the chosen one was lost.
 func training_base() -> SimZone:
 	var z := sim.get_zone(training_base_id)
-	if z == null or z.owner_team != LOCAL_TEAM:
-		z = sim.front_zone(LOCAL_TEAM)
+	if z == null or z.owner != local_player:
+		z = sim.front_zone(local_player)
 		training_base_id = z.id if z != null else -1
 	return z
 
 
 func toast(text: String) -> void:
 	hud.toast(text)
+
+
+func player_name(slot: int) -> String:
+	return Net.roster[slot].name if Net.roster.has(slot) else "Neutral"
+
+
+func leave_match() -> void:
+	Net.back_to_menu()
+
+
+func play_again() -> void:
+	if Net.mode == Net.Mode.OFFLINE:
+		get_tree().reload_current_scene()
+	else:
+		leave_match()
 
 
 # ---------------------------------------------------------------- sim events
@@ -190,21 +244,31 @@ func _on_unit_died(u: SimUnit) -> void:
 	if view != null:
 		view.queue_free()
 		unit_views.erase(u.id)
-	FxRing.spawn(_match_root, u.pos, Palette.team_color(u.team, "light"), 1.6, 0.6)
+	FxRing.spawn(_match_root, u.pos, Palette.player_color(u.owner, "light"), 1.6, 0.6)
 
 
-func _on_zone_captured(z: SimZone, team: int) -> void:
-	FxRing.spawn(_match_root, z.pos, Palette.team_color(team, "light"), z.radius, 1.2)
-	toast(("You captured %s" if team == LOCAL_TEAM else "The enemy captured %s") % z.name)
+func _on_zone_captured(z: SimZone, player: int) -> void:
+	FxRing.spawn(_match_root, z.pos, Palette.player_color(player, "light"), z.radius, 1.2)
+	if player == local_player:
+		toast("You captured %s" % z.name)
+	elif not sim.are_enemies(player, local_player):
+		toast("%s captured %s" % [player_name(player), z.name])
+	else:
+		toast("%s took %s" % [player_name(player), z.name])
 
 
 func _on_zone_under_attack(z: SimZone, _attacker: int) -> void:
-	if z.owner_team == LOCAL_TEAM:
+	if z.owner == local_player:
 		toast("%s is under attack" % z.name)
 
 
-func _on_game_over(winner: int) -> void:
-	hud.show_end(winner == LOCAL_TEAM)
+func _on_game_over(winning_alliance: int) -> void:
+	hud.show_end(winning_alliance == sim.alliance_of(local_player), Net.mode == Net.Mode.OFFLINE)
+
+
+func _on_disconnected(reason: String) -> void:
+	Net.set_meta("menu_message", reason)
+	get_tree().change_scene_to_file(Net.MENU_SCENE)
 
 
 # ---------------------------------------------------------------- effects

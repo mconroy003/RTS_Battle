@@ -1,0 +1,92 @@
+extends Node
+## Test harness that runs as a normal scene (so autoloads like Net exist) and survives
+## scene changes. Usage (user args after --):
+##   Godot --path . res://tests/harness.tscn -- screenshot <out.png> [players]
+##   Godot_console --headless --path . res://tests/harness.tscn -- host
+##   Godot_console --headless --path . res://tests/harness.tscn -- client
+## host/client: the client orders its army to move; both print where that army ended up.
+
+const PORT := 7799
+var _args: PackedStringArray
+var _mode := ""
+var _game_time := 0.0
+var _frames := 0
+var _sent := false
+var _started := false
+
+
+func _ready() -> void:
+	_args = OS.get_cmdline_user_args()
+	_mode = _args[0] if _args.size() > 0 else "screenshot"
+	_detach.call_deferred()
+	get_tree().create_timer(30.0).timeout.connect(func() -> void:
+		print("[%s] TIMEOUT roster=%s" % [_mode, Net.roster])
+		get_tree().quit(1))
+	match _mode:
+		"host":
+			Net.host(PORT, "Host")
+		"client":
+			Net.join("127.0.0.1", PORT, "Guest")
+		_:
+			var ais := int(_args[2]) - 1 if _args.size() > 2 else 1
+			Net.start_offline("Tester", ais)
+			get_tree().create_timer(0.2).timeout.connect(Net.start_game)
+
+
+## Move out of the current-scene slot so changing scenes doesn't free this node.
+func _detach() -> void:
+	var tree := get_tree()
+	var placeholder := Node.new()
+	reparent(tree.root)
+	tree.root.add_child(placeholder)
+	tree.current_scene = placeholder
+
+
+func _process(delta: float) -> void:
+	if _mode == "host" and not _started and Net.roster.size() == 2:
+		_started = true
+		print("[host] roster: %s" % [Net.roster.values().map(func(p: Dictionary) -> String: return "%s(slot %d, team %d)" % [p.name, p.slot, p.alliance])])
+		Net.start_game()
+	var game := get_tree().current_scene as Game
+	if game == null or game.sim == null:
+		return
+	_game_time += delta
+	_frames += 1
+	if _mode == "screenshot":
+		_screenshot_step(game)
+	else:
+		_net_step(game)
+
+
+func _net_step(game: Game) -> void:
+	if _mode == "client" and not _sent and _game_time > 2.0 and not game.sim.units_of(game.local_player).is_empty():
+		_sent = true
+		var ids := game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
+		game.issue({"type": "move", "units": ids, "to": Vector2(70, 22)})
+		print("[client] sent move for %d units" % ids.size())
+	if _game_time > 12.0:
+		var army := game.sim.units_of(1)
+		var center := Vector2.ZERO
+		for u in army:
+			center += u.pos
+		center /= maxi(1, army.size())
+		print("[%s] local_player=%d units=%d guest_army=%d guest_army_center=(%.1f, %.1f) gold=%s" % [_mode, game.local_player, game.sim.units.size(), army.size(), center.x, center.y, game.sim.gold])
+		get_tree().quit(0)
+
+
+func _screenshot_step(game: Game) -> void:
+	var mine := func() -> Array: return game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
+	if _frames == 20:
+		game.select_units(mine.call(), false)
+		var home := game.training_base()
+		game.issue({"type": "move", "units": game.selected.keys(), "to": home.pos.lerp(game.sim.map_size / 2.0, 0.3)})
+	if _frames == 150:
+		game.focus_base(game.training_base().id)
+		game.request_train("infantry")
+		game.request_train("ranged")
+		game.select_units(mine.call(), false)
+	if _frames == 200:
+		var path := _args[1] if _args.size() > 1 else "user://screenshot.png"
+		get_viewport().get_texture().get_image().save_png(path)
+		print("saved ", path)
+		get_tree().quit(0)

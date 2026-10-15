@@ -1,0 +1,248 @@
+extends Control
+## Main menu and lobby. "Play vs computer" uses the same lobby as online games,
+## so you can add computer players and set teams before starting.
+
+const TEAM_NAMES := ["Team 1", "Team 2", "Team 3", "Team 4", "Team 5", "Team 6", "Team 7", "Team 8"]
+
+var _name_edit: LineEdit
+var _address_edit: LineEdit
+var _port_edit: SpinBox
+var _status: Label
+var _home: Control
+var _lobby: Control
+var _lobby_title: Label
+var _lobby_info: Label
+var _rows: VBoxContainer
+var _add_ai_btn: Button
+var _start_btn: Button
+var _settings: SettingsPanel
+
+
+func _ready() -> void:
+	Settings.load_settings()
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	var bg := ColorRect.new()
+	bg.color = Color("121518")
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(center)
+	var stack := UiKit.vbox(18)
+	center.add_child(stack)
+	var title := UiKit.label("RTS BATTLE", 48, Palette.GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stack.add_child(title)
+	_home = _build_home()
+	stack.add_child(_home)
+	_lobby = _build_lobby()
+	stack.add_child(_lobby)
+	_status = UiKit.label("", 15, Color("e08a7a"))
+	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_status.custom_minimum_size = Vector2(480, 0)
+	stack.add_child(_status)
+
+	_settings = SettingsPanel.new()
+	_settings.visible = false
+	_settings.closed.connect(func() -> void: _settings.visible = false)
+	var settings_center := CenterContainer.new()
+	settings_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	settings_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	settings_center.add_child(_settings)
+	add_child(settings_center)
+
+	Net.roster_changed.connect(_refresh_lobby)
+	Net.join_failed.connect(_on_join_failed)
+	if has_meta("message"):
+		_status.text = get_meta("message")
+	if Net.has_meta("menu_message"):
+		_status.text = Net.get_meta("menu_message")
+		Net.remove_meta("menu_message")
+	_show_lobby(false)
+
+
+func _build_home() -> Control:
+	var p := UiKit.panel()
+	var col := UiKit.vbox(12)
+	col.custom_minimum_size = Vector2(480, 0)
+	p.add_child(col)
+
+	col.add_child(UiKit.label("Your name", 14, UiKit.MUTED))
+	_name_edit = LineEdit.new()
+	_name_edit.text = Settings.player_name
+	_name_edit.max_length = 20
+	col.add_child(_name_edit)
+
+	col.add_child(UiKit.button("Play vs computer", _on_play_offline))
+	col.add_child(HSeparator.new())
+
+	var host_row := UiKit.hbox()
+	col.add_child(host_row)
+	var host_btn := UiKit.button("Host game", _on_host)
+	host_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	host_row.add_child(host_btn)
+	host_row.add_child(UiKit.label("Port", 14, UiKit.MUTED))
+	_port_edit = SpinBox.new()
+	_port_edit.min_value = 1024
+	_port_edit.max_value = 65535
+	_port_edit.value = Net.DEFAULT_PORT
+	host_row.add_child(_port_edit)
+
+	var join_row := UiKit.hbox()
+	col.add_child(join_row)
+	_address_edit = LineEdit.new()
+	_address_edit.text = Settings.last_address
+	_address_edit.placeholder_text = "Host's IP address"
+	_address_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	join_row.add_child(_address_edit)
+	join_row.add_child(UiKit.button("Join game", _on_join, 120))
+
+	col.add_child(HSeparator.new())
+	var bottom := UiKit.hbox()
+	col.add_child(bottom)
+	var settings_btn := UiKit.button("Settings", func() -> void: _settings.visible = true)
+	settings_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom.add_child(settings_btn)
+	var quit_btn := UiKit.button("Quit", func() -> void: get_tree().quit())
+	quit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom.add_child(quit_btn)
+	return p
+
+
+func _build_lobby() -> Control:
+	var p := UiKit.panel()
+	var col := UiKit.vbox(10)
+	col.custom_minimum_size = Vector2(560, 0)
+	p.add_child(col)
+	_lobby_title = UiKit.label("Lobby", 22, Palette.GOLD)
+	col.add_child(_lobby_title)
+	_lobby_info = UiKit.label("", 14, UiKit.MUTED)
+	_lobby_info.autowrap_mode = TextServer.AUTOWRAP_WORD
+	col.add_child(_lobby_info)
+	_rows = UiKit.vbox(6)
+	col.add_child(_rows)
+	var buttons := UiKit.hbox()
+	col.add_child(buttons)
+	_add_ai_btn = UiKit.button("Add computer", func() -> void: Net.add_ai())
+	buttons.add_child(_add_ai_btn)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	buttons.add_child(spacer)
+	buttons.add_child(UiKit.button("Leave", _on_leave_lobby))
+	_start_btn = UiKit.button("Start game", func() -> void: Net.start_game(), 140)
+	buttons.add_child(_start_btn)
+	return p
+
+
+func _show_lobby(show: bool) -> void:
+	_home.visible = not show
+	_lobby.visible = show
+	if show:
+		_refresh_lobby()
+
+
+func _refresh_lobby() -> void:
+	if not _lobby.visible:
+		if Net.mode == Net.Mode.CLIENT and not Net.roster.is_empty():
+			_show_lobby(true)
+		return
+	var host := Net.is_host()
+	match Net.mode:
+		Net.Mode.OFFLINE:
+			_lobby_title.text = "Game vs computer"
+			_lobby_info.text = "Add computer players and pick teams. Players on the same team are allies."
+		Net.Mode.HOST:
+			_lobby_title.text = "Hosting a game"
+			_lobby_info.text = "Friends join with your IP address and port %d.\nYour local addresses: %s\nPlaying over the internet needs that port forwarded on your router." % [int(_port_edit.value), ", ".join(_local_addresses())]
+		Net.Mode.CLIENT:
+			_lobby_title.text = "Joined game"
+			_lobby_info.text = "Waiting for the host to start. You can change your team."
+	for c in _rows.get_children():
+		c.queue_free()
+	for slot in Net.seats():
+		var p: Dictionary = Net.roster[slot]
+		var row := UiKit.hbox(10)
+		_rows.add_child(row)
+		var swatch := ColorRect.new()
+		swatch.color = Palette.player_color(slot)
+		swatch.custom_minimum_size = Vector2(18, 18)
+		row.add_child(swatch)
+		var name_label := UiKit.label(p.name + ("  (you)" if slot == Net.my_slot else ""), 16)
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(name_label)
+		var team := OptionButton.new()
+		for t in TEAM_NAMES:
+			team.add_item(t)
+		team.select(p.alliance)
+		team.focus_mode = Control.FOCUS_NONE
+		team.disabled = not (host or slot == Net.my_slot)
+		team.item_selected.connect(func(i: int) -> void: Net.set_alliance(slot, i))
+		row.add_child(team)
+		var remove := UiKit.button("Remove", func() -> void: Net.remove_player(slot))
+		remove.visible = host and slot != Net.my_slot
+		row.add_child(remove)
+	_add_ai_btn.visible = host
+	_add_ai_btn.disabled = Net.roster.size() >= MapDef.MAX_PLAYERS
+	_start_btn.visible = host
+	var teams := {}
+	for slot in Net.roster:
+		teams[Net.roster[slot].alliance] = true
+	_start_btn.disabled = Net.roster.size() < 2 or teams.size() < 2
+	_start_btn.tooltip_text = "Needs at least two teams." if teams.size() < 2 else ""
+
+
+func _remember_name() -> String:
+	var n := _name_edit.text.strip_edges()
+	if n.is_empty():
+		n = "Player"
+	Settings.player_name = n
+	Settings.save()
+	return n
+
+
+func _on_play_offline() -> void:
+	_status.text = ""
+	Net.start_offline(_remember_name(), 1)
+	_show_lobby(true)
+
+
+func _on_host() -> void:
+	_status.text = ""
+	var err := Net.host(int(_port_edit.value), _remember_name())
+	if err != OK:
+		_status.text = "Couldn't host on port %d. Is another game already using it?" % int(_port_edit.value)
+		return
+	_show_lobby(true)
+
+
+func _on_join() -> void:
+	var address := _address_edit.text.strip_edges()
+	if address.is_empty():
+		_status.text = "Enter the host's IP address."
+		return
+	Settings.last_address = address
+	var err := Net.join(address, int(_port_edit.value), _remember_name())
+	if err != OK:
+		_status.text = "Couldn't connect to %s." % address
+		return
+	_status.text = "Connecting to %s…" % address
+
+
+func _on_leave_lobby() -> void:
+	Net.leave()
+	_status.text = ""
+	_show_lobby(false)
+
+
+func _on_join_failed(reason: String) -> void:
+	_status.text = reason
+	_show_lobby(false)
+
+
+func _local_addresses() -> Array:
+	var out := []
+	for a in IP.get_local_addresses():
+		if a.count(".") == 3 and not a.begins_with("127.") and not a.begins_with("169.254."):
+			out.append(a)
+	return out if not out.is_empty() else ["(none found)"]

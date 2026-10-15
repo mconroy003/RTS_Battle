@@ -20,10 +20,14 @@ static var _materials := {}
 static var _meshes := {}
 
 
-static func team_color(team: int, shade := "main") -> Color:
-	if team < 0:
-		return NEUTRAL
-	return TEAMS[team % TEAMS.size()][shade]
+static var NEUTRAL_UNITS := {"main": Color("8a8478"), "dark": Color("4a463e"), "light": Color("d8d0b8")}
+
+
+## Colour for a player slot; negative slots are neutral map guards.
+static func player_color(player: int, shade := "main") -> Color:
+	if player < 0:
+		return NEUTRAL_UNITS[shade]
+	return TEAMS[player % TEAMS.size()][shade]
 
 
 ## Shared lit material for model parts.

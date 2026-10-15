@@ -19,7 +19,7 @@ func setup(u: SimUnit) -> void:
 	type = u.type
 	name = "Unit%d" % u.id
 	add_child(body)
-	UnitModels.build(body, weapon, u.type, u.team)
+	UnitModels.build(body, weapon, u.type, u.owner)
 	body.add_child(weapon)
 	_base_scale = u.radius / 0.9 * (0.85 if u.type == "heavy" else 1.0)
 	body.scale = Vector3.ONE * _base_scale

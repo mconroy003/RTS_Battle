@@ -44,7 +44,7 @@ func setup(z: SimZone) -> void:
 
 
 func render(z: SimZone, t: float, is_training_base: bool, focused: bool) -> void:
-	var color := Palette.team_color(z.owner_team)
+	var color := Palette.player_color(z.owner) if z.owner >= 0 else Palette.NEUTRAL
 	_disc_mat.albedo_color = Color(color, 0.2)
 	_border_mat.albedo_color = Color(color, 0.85)
 	_flag_mat.albedo_color = color
@@ -53,8 +53,8 @@ func render(z: SimZone, t: float, is_training_base: bool, focused: bool) -> void
 	_select_hex.material_override.albedo_color = Color(Palette.GOLD, 0.95 if focused else 0.45)
 	if absf(z.progress - _last_progress) > 0.004:
 		_last_progress = z.progress
-		if z.capture_team >= 0:
-			_progress_mat.albedo_color = Palette.team_color(z.capture_team, "light")
+		if z.capturer >= 0:
+			_progress_mat.albedo_color = Palette.player_color(z.capturer, "light")
 		_draw_progress(z.progress)
 
 

@@ -1,0 +1,33 @@
+class_name Settings
+extends RefCounted
+## Player preferences, saved to user://settings.cfg so they persist between sessions.
+
+const PATH := "user://settings.cfg"
+
+static var edge_pan_pixels := 50.0
+static var pan_speed := 1.0
+static var player_name := "Player"
+static var last_address := "127.0.0.1"
+static var _loaded := false
+
+
+static func load_settings() -> void:
+	if _loaded:
+		return
+	_loaded = true
+	var cfg := ConfigFile.new()
+	if cfg.load(PATH) != OK:
+		return
+	edge_pan_pixels = cfg.get_value("camera", "edge_pan_pixels", edge_pan_pixels)
+	pan_speed = cfg.get_value("camera", "pan_speed", pan_speed)
+	player_name = cfg.get_value("multiplayer", "player_name", player_name)
+	last_address = cfg.get_value("multiplayer", "last_address", last_address)
+
+
+static func save() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("camera", "edge_pan_pixels", edge_pan_pixels)
+	cfg.set_value("camera", "pan_speed", pan_speed)
+	cfg.set_value("multiplayer", "player_name", player_name)
+	cfg.set_value("multiplayer", "last_address", last_address)
+	cfg.save(PATH)

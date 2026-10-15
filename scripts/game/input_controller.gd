@@ -21,7 +21,7 @@ func _init(p_game: Game) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if game.sim.winner != Simulation.NO_TEAM:
+	if game.sim.winner != Simulation.NO_WINNER:
 		return
 	if event is InputEventMouseButton:
 		_mouse_button(event)
@@ -57,7 +57,7 @@ func _mouse_button(mb: InputEventMouseButton) -> void:
 func _key(k: InputEventKey) -> void:
 	var code := k.keycode
 	if k.ctrl_pressed and code == KEY_A:
-		game.select_units(game.sim.units_of(Game.LOCAL_TEAM).map(func(u: SimUnit) -> int: return u.id), false)
+		game.select_units(game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id), false)
 	elif k.ctrl_pressed and code >= KEY_1 and code <= KEY_9:
 		game.groups[code] = game.selected.keys()
 		game.toast("Group %d saved" % (code - KEY_0))
@@ -68,6 +68,8 @@ func _key(k: InputEventKey) -> void:
 	elif code == KEY_ESCAPE:
 		game.attack_move_armed = false
 		game.clear_selection()
+	elif code == KEY_F10:
+		game.hud.toggle_menu()
 	elif code == KEY_TAB:
 		game.cycle_base()
 	elif TRAIN_KEYS.has(code):
@@ -77,7 +79,7 @@ func _key(k: InputEventKey) -> void:
 
 func _click(screen: Vector2, additive: bool) -> void:
 	var u := pick_unit(screen)
-	if u != null and u.team == Game.LOCAL_TEAM:
+	if u != null and u.owner == game.local_player:
 		if additive and game.selected.has(u.id):
 			game.selected.erase(u.id)
 		else:
@@ -85,7 +87,7 @@ func _click(screen: Vector2, additive: bool) -> void:
 		return
 	var ground = game.camera.screen_to_ground(screen)
 	if ground != null:
-		for z in game.sim.zones_of(Game.LOCAL_TEAM):
+		for z in game.sim.zones_of(game.local_player):
 			if z.pos.distance_to(ground) < 3.0:
 				game.focus_base(z.id)
 				return
@@ -96,7 +98,7 @@ func _click(screen: Vector2, additive: bool) -> void:
 func _box_select(additive: bool) -> void:
 	var rect := Rect2(drag_start, Vector2.ZERO).expand(drag_end)
 	var ids := []
-	for u in game.sim.units_of(Game.LOCAL_TEAM):
+	for u in game.sim.units_of(game.local_player):
 		var view: UnitView = game.unit_views.get(u.id)
 		if view == null:
 			continue
@@ -114,15 +116,15 @@ func _order_at(screen: Vector2, attack_move: bool) -> void:
 	if ids.is_empty():
 		var base := game.training_base()
 		if game.base_focused and base != null and ground != null:
-			game.issue({"type": "rally", "team": Game.LOCAL_TEAM, "zone": base.id, "to": ground})
+			game.issue({"type": "rally", "player": game.local_player, "zone": base.id, "to": ground})
 			FxRing.spawn(game, ground, Palette.GOLD)
 		return
 	var target := pick_unit(screen)
-	if target != null and target.team != Game.LOCAL_TEAM:
-		game.issue({"type": "attack", "team": Game.LOCAL_TEAM, "units": ids, "target": target.id})
+	if target != null and game.sim.are_enemies(game.local_player, target.owner):
+		game.issue({"type": "attack", "player": game.local_player, "units": ids, "target": target.id})
 		FxRing.spawn(game, target.pos, Color("e05a4a"))
 	elif ground != null:
-		game.issue({"type": "amove" if attack_move else "move", "team": Game.LOCAL_TEAM, "units": ids, "to": ground})
+		game.issue({"type": "amove" if attack_move else "move", "player": game.local_player, "units": ids, "to": ground})
 		FxRing.spawn(game, ground, Palette.GOLD if attack_move else Palette.SELECT)
 
 

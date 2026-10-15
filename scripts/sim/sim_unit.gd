@@ -3,7 +3,8 @@ extends RefCounted
 ## One unit's simulation state. Plain data; Simulation owns all the rules.
 
 var id: int
-var team: int
+## Player slot that owns this unit, or Simulation.NEUTRAL for map guards.
+var owner: int
 var type: String
 var stats: Dictionary
 var pos: Vector2
@@ -28,9 +29,9 @@ var radius: float:
 		return stats.radius
 
 
-func _init(p_id: int, p_team: int, p_type: String, p_pos: Vector2) -> void:
+func _init(p_id: int, p_owner: int, p_type: String, p_pos: Vector2) -> void:
 	id = p_id
-	team = p_team
+	owner = p_owner
 	type = p_type
 	pos = p_pos
 	guard = p_pos
