@@ -1,11 +1,17 @@
 class_name SimZone
 extends RefCounted
-## A capturable territory. Its owner can train units here.
+## A country. Its capital is the capture point and spawner; coastal ones may have a port.
 
 var id: int
 var name: String
 var pos: Vector2
 var radius: float
+## Gold per second while owned.
+var value := 1.5
+var tier := 1
+var has_port := false
+## Open water where boats are launched.
+var port_pos := Vector2.ZERO
 ## Owning player slot, or Simulation.NEUTRAL if unclaimed.
 var owner := -1
 ## Player currently capturing (for colour), their alliance, and how far along (0..1).
@@ -14,5 +20,6 @@ var capture_alliance := -1
 var progress := 0.0
 ## Training queue: [{"type": String, "t": float}]. Only the first item progresses.
 var queue: Array[Dictionary] = []
-## Where freshly trained units walk to.
+## Where freshly trained land units walk to, and where new boats sail to.
 var rally: Vector2
+var sea_rally: Vector2

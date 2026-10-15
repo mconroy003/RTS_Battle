@@ -65,12 +65,12 @@ func _ready() -> void:
 	head.add_child(_bases)
 	var buttons := UiKit.hbox(8)
 	col.add_child(buttons)
-	var keys := {"infantry": "Q", "ranged": "W", "heavy": "E", "hero": "R"}
+	var keys := {"infantry": "Q", "ranged": "W", "heavy": "E", "hero": "R", "sloop": "T", "galleon": "Y"}
 	for type in UnitTypes.ORDER:
 		var s := UnitTypes.get_stats(type)
 		var b := Button.new()
 		b.text = "%s  [%s]\n%d gold · %ds" % [s.name, keys[type], s.cost, s.time]
-		b.custom_minimum_size = Vector2(150, 54)
+		b.custom_minimum_size = Vector2(132, 54)
 		b.focus_mode = Control.FOCUS_NONE
 		b.tooltip_text = _tooltip(type)
 		b.pressed.connect(game.request_train.bind(type))
@@ -89,7 +89,7 @@ func _ready() -> void:
 	right.add_child(menu_btn)
 	var help_panel := UiKit.panel()
 	help_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	help_panel.add_child(UiKit.label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a base, then Q W E R: train\nRight-click with base selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, UiKit.MUTED))
+	help_panel.add_child(UiKit.label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a country, then Q W E R: train\nPorts: T sloop (5), Y galleon (10)\nRight-click your boat: board it\nLoaded boat + right-click land: land troops\nRight-click with country selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, UiKit.MUTED))
 	right.add_child(help_panel)
 
 	# Toasts, top centre
@@ -133,12 +133,14 @@ func refresh() -> void:
 	var me := game.local_player
 	var owned := sim.zones_of(me).size()
 	_gold.text = "%d gold" % int(sim.gold.get(me, 0.0))
-	_income.text = "+%.1f per second · %d of %d territories" % [sim.income(me), owned, sim.zones.size()]
+	_income.text = "+%.1f per second · %d of %d countries" % [sim.income(me), owned, sim.zones.size()]
 	_army.text = "Army %d / %d · %d selected" % [sim.army_size(me), Simulation.POP_CAP, game.selected.size()]
 
 	var base := game.training_base()
-	_training.text = ("TRAINING AT %s" % base.name.to_upper()) if base != null else "NO BASES · CAPTURE A TERRITORY TO TRAIN"
+	_training.text = ("TRAINING AT %s%s" % [base.name.to_upper(), " · PORT" if base.has_port else ""]) if base != null else "NO COUNTRIES · CAPTURE ONE TO TRAIN"
 	for type in _train_buttons:
+		var naval: bool = UnitTypes.get_stats(type).naval
+		_train_buttons[type].visible = not naval or (base != null and base.has_port)
 		_train_buttons[type].disabled = not sim.can_train(me, type, base)
 
 	var key := ""
@@ -187,7 +189,7 @@ func _refresh_scoreboard() -> void:
 		var zones := sim.zones_of(slot).size()
 		var out := zones == 0 and sim.units_of(slot).is_empty()
 		var relation := "you" if slot == game.local_player else ("ally" if not sim.are_enemies(slot, game.local_player) else "")
-		var text := "%s%s · %s" % [game.player_name(slot), " (%s)" % relation if relation != "" else "", "defeated" if out else "%d territor%s" % [zones, "y" if zones == 1 else "ies"]]
+		var text := "%s%s · %s" % [game.player_name(slot), " (%s)" % relation if relation != "" else "", "defeated" if out else "%d countr%s" % [zones, "y" if zones == 1 else "ies"]]
 		row.add_child(UiKit.label(text, 13, UiKit.MUTED if out else Color.WHITE))
 		_scoreboard.add_child(row)
 
@@ -221,4 +223,6 @@ func _tooltip(type: String) -> String:
 		"infantry": return "Sturdy front line. Strong against Archers."
 		"ranged": return "Fragile, attacks from range. Strong against Heavy."
 		"heavy": return "Slow and tough. Strong against Infantry."
+		"sloop": return "Fast, unarmed transport. Carries 5 troops."
+		"galleon": return "Slow warship. Carries 10 troops and sinks other boats."
 		_: return "One per player. Nearby allies deal +20% damage."

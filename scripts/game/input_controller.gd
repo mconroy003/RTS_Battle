@@ -3,11 +3,13 @@ extends Node
 ## Turns mouse and keyboard input into local selection changes and simulation commands.
 ##   Left click / drag: select units, or click a base to train there
 ##   Right click: move, attack an enemy, or (with a base selected) set its rally point
+##   Right click your boat with troops selected: board it
+##   Right click land with a loaded boat selected: sail there and land the troops
 ##   A then click: attack-move     Ctrl+A: select army     Tab: next base
-##   Q W E R: train at the selected base     Ctrl+1-9 / 1-9: save / recall groups
+##   Q W E R: train troops, T Y: train boats (ports only)     Ctrl+1-9 / 1-9: groups
 
 const DRAG_THRESHOLD := 8.0
-const TRAIN_KEYS := {KEY_Q: "infantry", KEY_W: "ranged", KEY_E: "heavy", KEY_R: "hero"}
+const TRAIN_KEYS := {KEY_Q: "infantry", KEY_W: "ranged", KEY_E: "heavy", KEY_R: "hero", KEY_T: "sloop", KEY_Y: "galleon"}
 
 var game: Game
 var dragging := false
@@ -100,7 +102,7 @@ func _box_select(additive: bool) -> void:
 	var ids := []
 	for u in game.sim.units_of(game.local_player):
 		var view: UnitView = game.unit_views.get(u.id)
-		if view == null:
+		if view == null or not u.is_deployed():
 			continue
 		var p := view.global_position + Vector3(0, 1, 0)
 		if not game.camera.is_position_behind(p) and rect.has_point(game.camera.unproject_position(p)):
@@ -116,15 +118,35 @@ func _order_at(screen: Vector2, attack_move: bool) -> void:
 	if ids.is_empty():
 		var base := game.training_base()
 		if game.base_focused and base != null and ground != null:
-			game.issue({"type": "rally", "player": game.local_player, "zone": base.id, "to": ground})
+			game.issue({"type": "rally", "zone": base.id, "to": ground})
 			FxRing.spawn(game, ground, Palette.GOLD)
 		return
+	var sim := game.sim
+	var troops := []
+	var boats := []
+	for id in ids:
+		var u := sim.get_unit(id)
+		if u != null:
+			(boats if u.naval else troops).append(id)
 	var target := pick_unit(screen)
-	if target != null and game.sim.are_enemies(game.local_player, target.owner):
-		game.issue({"type": "attack", "player": game.local_player, "units": ids, "target": target.id})
+	if target != null and sim.are_enemies(game.local_player, target.owner):
+		game.issue({"type": "attack", "units": ids, "target": target.id})
 		FxRing.spawn(game, target.pos, Color("e05a4a"))
-	elif ground != null:
-		game.issue({"type": "amove" if attack_move else "move", "player": game.local_player, "units": ids, "to": ground})
+		return
+	if target != null and target.naval and target.owner == game.local_player and not troops.is_empty():
+		game.issue({"type": "board", "units": troops, "boat": target.id})
+		FxRing.spawn(game, target.pos, Palette.SELECT)
+		return
+	if ground == null:
+		return
+	var loaded := boats.filter(func(id: int) -> bool: return not sim.get_unit(id).cargo.is_empty())
+	if game.sim.map.is_land(ground) and not loaded.is_empty():
+		game.issue({"type": "unload", "units": loaded, "to": ground})
+		boats = boats.filter(func(id: int) -> bool: return not loaded.has(id))
+		FxRing.spawn(game, ground, Palette.GOLD)
+	var movers: Array = troops + boats
+	if not movers.is_empty():
+		game.issue({"type": "amove" if attack_move else "move", "units": movers, "to": ground})
 		FxRing.spawn(game, ground, Palette.GOLD if attack_move else Palette.SELECT)
 
 
@@ -134,7 +156,7 @@ func pick_unit(screen: Vector2) -> SimUnit:
 	var best_d := INF
 	for u in game.sim.units:
 		var view: UnitView = game.unit_views.get(u.id)
-		if view == null:
+		if view == null or not u.is_deployed():
 			continue
 		var p := view.global_position + Vector3(0, 1, 0)
 		if game.camera.is_position_behind(p):

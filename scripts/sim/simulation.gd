@@ -6,12 +6,14 @@ extends RefCounted
 ## apply_command(), which checks the sender owns what it's commanding.
 ##
 ## "Player" = one seat with its own gold and army. "Alliance" = the side a player is on;
-## allies don't fight each other and capture together.
+## allies don't fight each other and capture together. Land units walk on land, boats sail
+## on the sea; both use grid pathfinding built from the MapDef.
 
 signal unit_spawned(unit: SimUnit)
 signal unit_died(unit: SimUnit)
 signal zone_captured(zone: SimZone, player: int)
 signal zone_under_attack(zone: SimZone, attacker: int)
+signal bounty_earned(player: int, amount: int, at: Vector2)
 signal game_over(winning_alliance: int)
 
 const TICK := 1.0 / 30.0
@@ -24,19 +26,25 @@ const POP_CAP := 50
 const QUEUE_MAX := 5
 const START_GOLD := 200.0
 const BASE_INCOME := 2.0
-const ZONE_INCOME := 1.5
+## Share of a unit's cost paid to whoever kills it.
+const KILL_BOUNTY := 0.3
 const SHOT_SPEED := 38.0
 const FORMATION_SPACING := 2.3
+const BOAT_SPACING := 5.0
+## How close a unit must get to its boat to climb aboard.
+const BOARD_RANGE := 3.5
+const REPATH_INTERVAL := 1.0
+const BUCKET := 6.0
 const START_ARMY := ["heavy", "heavy", "infantry", "infantry", "infantry", "infantry", "hero", "ranged", "ranged", "ranged"]
 
 var map: MapDef
-var map_size := Vector2(100, 60)
+var map_size := Vector2(240, 150)
 var units: Array[SimUnit] = []
 var zones: Array[SimZone] = []
 var players: Array[int] = []
 var alliance := {}  # player slot -> alliance id
 var gold := {}  # player slot -> float
-## In-flight arrows: {"id", "from", "target", "src", "dmg", "t", "dur", "last"}
+## In-flight arrows and cannonballs: {"id", "from", "target", "src", "dmg", "t", "dur", "last", "cannon"}
 var shots: Array[Dictionary] = []
 var time := 0.0
 var winner := NO_WINNER
@@ -45,17 +53,22 @@ var rng := RandomNumberGenerator.new()
 var _next_id := 1
 var _by_id := {}
 var _victory_timer := 0.0
+var _mirror := false
 var _got_snapshot := false
+var _nav_land: AStarGrid2D
+var _nav_sea: AStarGrid2D
+var _buckets := {}
 
 
 # ---------------------------------------------------------------- setup
 
-## roster: [{"slot": int, "alliance": int}] in seat order. Clients pass spawn_units = false
-## and get everything else from snapshots.
+## roster: [{"slot": int, "alliance": int}] in seat order. Clients pass spawn_units = false:
+## they mirror the host from snapshots and never run the rules.
 func setup(p_map: MapDef, roster: Array, spawn_units := true) -> void:
 	rng.seed = 20261015
 	map = p_map
 	map_size = p_map.size
+	_mirror = not spawn_units
 	for i in map.zones.size():
 		var d: Dictionary = map.zones[i]
 		var z := SimZone.new()
@@ -63,33 +76,73 @@ func setup(p_map: MapDef, roster: Array, spawn_units := true) -> void:
 		z.name = d.name
 		z.pos = d.pos
 		z.radius = d.radius
+		z.value = d.value
+		z.tier = d.tier
+		z.has_port = d.port
+		z.port_pos = d.port_pos
 		zones.append(z)
+	for z in zones:
+		z.rally = _default_rally(z)
+		z.sea_rally = z.port_pos
 	for seat in roster.size():
 		var slot: int = roster[seat].slot
 		players.append(slot)
 		alliance[slot] = roster[seat].alliance
 		gold[slot] = START_GOLD
+		zones[map.starts[seat]].owner = slot
+	if _mirror:
+		return
+	_build_nav()
+	for seat in roster.size():
 		var home := zones[map.starts[seat]]
-		home.owner = slot
-		if spawn_units:
-			var fwd := (map_size / 2.0 - home.pos).normalized()
-			var spots := _formation_slots(START_ARMY.size(), home.pos + fwd * 8.0, fwd)
-			for i in START_ARMY.size():
-				_add_unit(slot, START_ARMY[i], spots[i])
-	for z in zones:
-		z.rally = _default_rally(z)
-	if spawn_units:
-		for g in map.guards:
-			var z := zones[g[0]]
-			var types: Array = g[1]
-			var spots := _formation_slots(types.size(), z.pos, Vector2.RIGHT)
-			for i in types.size():
-				_add_unit(NEUTRAL, types[i], spots[i])
+		var spots := _formation_slots(START_ARMY.size(), home.rally, _toward_center(home.pos), FORMATION_SPACING, false)
+		for i in START_ARMY.size():
+			_add_unit(home.owner, START_ARMY[i], spots[i])
+	for g in map.guards:
+		var z := zones[g[0]]
+		var types: Array = g[1]
+		var spots := _formation_slots(types.size(), z.pos, Vector2.RIGHT, FORMATION_SPACING, false)
+		for i in types.size():
+			_add_unit(NEUTRAL, types[i], spots[i])
 
 
-## Two-player game against seat 1, used by tests and the screenshot tool.
+## Two-player game (seats 0 and 1 on opposite teams), used by tests and tools.
 func setup_duel() -> void:
 	setup(MapDef.for_players(2), [{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 1}])
+
+
+func _build_nav() -> void:
+	_nav_land = _make_grid(true)
+	_nav_sea = _make_grid(false)
+
+
+## Pathfinding grid. Boats keep one cell clear of the coast so they don't scrape along it.
+func _make_grid(for_land: bool) -> AStarGrid2D:
+	var a := AStarGrid2D.new()
+	a.region = Rect2i(0, 0, map.cols, map.rows)
+	a.cell_size = Vector2.ONE * MapDef.CELL
+	a.offset = Vector2.ONE * MapDef.CELL * 0.5
+	a.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	a.default_compute_heuristic = AStarGrid2D.HEURISTIC_OCTILE
+	a.default_estimate_heuristic = AStarGrid2D.HEURISTIC_OCTILE
+	a.update()
+	for y in map.rows:
+		for x in map.cols:
+			var is_land := map.land[y * map.cols + x] == 1
+			var solid := not is_land if for_land else (is_land or _touches_land(x, y))
+			if solid:
+				a.set_point_solid(Vector2i(x, y))
+	return a
+
+
+func _touches_land(x: int, y: int) -> bool:
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			var cx := x + dx
+			var cy := y + dy
+			if cx >= 0 and cy >= 0 and cx < map.cols and cy < map.rows and map.land[cy * map.cols + cx] == 1:
+				return true
+	return false
 
 
 # ---------------------------------------------------------------- queries
@@ -129,7 +182,7 @@ func zones_of(player: int) -> Array[SimZone]:
 	return out
 
 
-## The owned zone closest to the middle of the map.
+## The owned country closest to the middle of the map.
 func front_zone(player: int) -> SimZone:
 	var best: SimZone = null
 	var center := map_size / 2.0
@@ -140,7 +193,10 @@ func front_zone(player: int) -> SimZone:
 
 
 func income(player: int) -> float:
-	return BASE_INCOME + ZONE_INCOME * zones_of(player).size()
+	var total := BASE_INCOME
+	for z in zones_of(player):
+		total += z.value
+	return total
 
 
 func army_size(player: int) -> int:
@@ -165,11 +221,53 @@ func can_train(player: int, type: String, zone: SimZone) -> bool:
 	if zone == null or zone.owner != player or player == NEUTRAL or not UnitTypes.DATA.has(type):
 		return false
 	var s := UnitTypes.get_stats(type)
+	if s.naval and not zone.has_port:
+		return false
 	if gold.get(player, 0.0) < s.cost or zone.queue.size() >= QUEUE_MAX or army_size(player) >= POP_CAP:
 		return false
 	if s.unique and has_unit_type(player, type):
 		return false
 	return true
+
+
+func can_attack(attacker: SimUnit, target: SimUnit) -> bool:
+	return target.is_deployed() and are_enemies(attacker.owner, target.owner) \
+		and UnitTypes.can_attack(attacker.stats, target.stats)
+
+
+## Whether a point is somewhere this kind of unit can be.
+func navigable(p: Vector2, naval: bool) -> bool:
+	if not map.in_bounds(p):
+		return false
+	if not naval:
+		return map.is_land(p)
+	return _nav_sea != null and not _nav_sea.is_point_solid(map.cell_of(p)) if not _mirror else map.is_sea(p)
+
+
+## Closest point a land unit (or boat) can stand on.
+func nearest_navigable(p: Vector2, naval: bool) -> Vector2:
+	if navigable(p, naval):
+		return p
+	var start := map.cell_of(p)
+	for r in range(1, 80):
+		var best := Vector2.INF
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dy) != r:
+					continue
+				var q := map.cell_center(start + Vector2i(dx, dy))
+				if navigable(q, naval) and (best == Vector2.INF or q.distance_to(p) < best.distance_to(p)):
+					best = q
+		if best != Vector2.INF:
+			return best
+	return p
+
+
+## True if a land unit could walk from a to b.
+func land_route_exists(a: Vector2, b: Vector2) -> bool:
+	var from := map.cell_of(nearest_navigable(a, false))
+	var to := map.cell_of(nearest_navigable(b, false))
+	return not _nav_land.get_id_path(from, to).is_empty()
 
 
 # ---------------------------------------------------------------- commands
@@ -178,33 +276,63 @@ func can_train(player: int, type: String, zone: SimZone) -> bool:
 ## The host overwrites "player" with the sender's real seat before applying.
 ##   {"type": "move"/"amove", "player", "units": [ids], "to": Vector2}
 ##   {"type": "attack", "player", "units": [ids], "target": id}
+##   {"type": "board", "player", "units": [land unit ids], "boat": id}
+##   {"type": "unload", "player", "units": [boat ids], "to": Vector2 on land}
 ##   {"type": "train", "player", "unit_type", "zone": id}
 ##   {"type": "rally", "player", "zone": id, "to": Vector2}
 func apply_command(cmd: Dictionary) -> void:
 	var player: int = cmd.get("player", NEUTRAL)
-	if not players.has(player):
+	if not players.has(player) or _mirror:
 		return
+	var to: Variant = cmd.get("to")
 	match cmd.get("type", ""):
 		"move", "amove":
-			if cmd.get("to") is Vector2:
-				_formation(_owned_units(player, cmd.get("units", [])), _clamp_map(cmd.to), cmd.type)
+			if to is Vector2:
+				var group := _owned_units(player, cmd.get("units", []))
+				_formation(group.filter(func(u: SimUnit) -> bool: return not u.naval), to, cmd.type)
+				_formation(group.filter(func(u: SimUnit) -> bool: return u.naval), to, cmd.type)
 		"attack":
-			var target := get_unit(cmd.get("target", 0))
-			if target == null or not are_enemies(player, target.owner):
+			var target := get_unit(int(cmd.get("target", 0)))
+			if target == null:
 				return
 			for u in _owned_units(player, cmd.get("units", [])):
-				u.order = {"kind": "attack", "target": target.id}
-				u.target_id = target.id
+				if can_attack(u, target):
+					u.order = {"kind": "attack", "target": target.id}
+					u.target_id = target.id
+					u.path = PackedVector2Array()
+		"board":
+			var boat := get_unit(int(cmd.get("boat", 0)))
+			if boat == null or boat.owner != player or not boat.naval:
+				return
+			for u in _owned_units(player, cmd.get("units", [])):
+				if not u.naval:
+					u.order = {"kind": "board", "boat": boat.id}
+					u.target_id = 0
+					u.repath_timer = 0.0
+		"unload":
+			if not (to is Vector2):
+				return
+			var landing := nearest_navigable(to, false)
+			var boats := _owned_units(player, cmd.get("units", [])).filter(func(u: SimUnit) -> bool: return u.naval and not u.cargo.is_empty())
+			for i in boats.size():
+				var b: SimUnit = boats[i]
+				var dock := nearest_navigable(landing + Vector2(i * 1.5, 0), true)
+				b.order = {"kind": "unload", "to": landing, "at": dock}
+				b.target_id = 0
+				_path_to(b, dock)
 		"train":
-			var z := get_zone(cmd.get("zone", -1))
-			var type: String = str(cmd.get("unit_type", ""))
+			var z := get_zone(int(cmd.get("zone", -1)))
+			var type := str(cmd.get("unit_type", ""))
 			if can_train(player, type, z):
 				gold[player] -= UnitTypes.get_stats(type).cost
 				z.queue.append({"type": type, "t": 0.0})
 		"rally":
-			var z := get_zone(cmd.get("zone", -1))
-			if z != null and z.owner == player and cmd.get("to") is Vector2:
-				z.rally = _clamp_map(cmd.to)
+			var z := get_zone(int(cmd.get("zone", -1)))
+			if z != null and z.owner == player and to is Vector2:
+				if z.has_port and map.is_sea(to):
+					z.sea_rally = nearest_navigable(to, true)
+				else:
+					z.rally = nearest_navigable(to, false)
 
 
 func _owned_units(player: int, ids: Variant) -> Array[SimUnit]:
@@ -213,7 +341,7 @@ func _owned_units(player: int, ids: Variant) -> Array[SimUnit]:
 		return out
 	for id in ids:
 		var u := get_unit(int(id))
-		if u != null and u.owner == player:
+		if u != null and u.owner == player and u.is_deployed():
 			out.append(u)
 	return out
 
@@ -221,14 +349,21 @@ func _owned_units(player: int, ids: Variant) -> Array[SimUnit]:
 # ---------------------------------------------------------------- tick
 
 func step(dt: float) -> void:
-	if winner != NO_WINNER:
+	if winner != NO_WINNER or _mirror:
 		return
 	time += dt
 	for p in players:
 		gold[p] += income(p) * dt
 	_update_production(dt)
+	_rebuild_buckets()
 	for u in units:
-		_update_unit(u, dt)
+		if u.is_deployed():
+			_update_unit(u, dt)
+	for u in units:
+		if not u.is_deployed():
+			var boat := get_unit(u.carrier)
+			if boat != null:
+				u.pos = boat.pos
 	_separate()
 	_update_shots(dt)
 	_remove_dead()
@@ -253,26 +388,37 @@ func _update_production(dt: float) -> void:
 func _update_unit(u: SimUnit, dt: float) -> void:
 	var s := u.stats
 	u.cooldown -= dt
+	u.repath_timer -= dt
 	u.flash = maxf(0.0, u.flash - dt)
 	u.swing = maxf(0.0, u.swing - dt)
 	u.moving = false
 	var kind: String = u.order.kind
 
+	if kind == "board":
+		_update_boarding(u, dt)
+		return
+	if kind == "unload":
+		if _follow_path(u, dt):
+			_disembark(u)
+		return
 	if kind == "attack":
 		var ordered := get_unit(u.order.target)
-		if ordered == null:
+		if ordered == null or not can_attack(u, ordered):
 			_go_idle(u)
 			kind = "idle"
 		else:
 			u.target_id = ordered.id
 
 	var target := get_unit(u.target_id)
+	if target != null and not can_attack(u, target):
+		target = null
 	if target == null:
 		u.target_id = 0
-		if kind == "idle" or kind == "amove":
+		if s.dmg > 0.0 and (kind == "idle" or kind == "amove"):
 			target = _nearest_enemy(u, maxf(AGGRO_RANGE, s.range + 2.0))
 			if target != null:
 				u.target_id = target.id
+				u.repath_timer = 0.0
 	# Idle units don't chase forever; they return to their post.
 	if target != null and kind == "idle" and u.guard.distance_to(target.pos) > LEASH_RANGE:
 		target = null
@@ -285,43 +431,141 @@ func _update_unit(u: SimUnit, dt: float) -> void:
 			if u.cooldown <= 0.0:
 				_attack(u, target)
 		else:
-			_move_toward(u, target.pos, dt)
+			_chase(u, target.pos, dt)
 	elif kind == "move" or kind == "amove":
-		var to: Vector2 = u.order.to
-		var d := u.pos.distance_to(to)
-		# Counts as arrived if it stops making progress near the target (crowded spot).
-		u.stuck_time = u.stuck_time + dt if (d > u.last_dist - 0.002 and d < 4.0) else 0.0
-		u.last_dist = d
-		if d < 0.5 or u.stuck_time > 0.5:
+		if _follow_path(u, dt):
 			_go_idle(u)
-		else:
-			_move_toward(u, to, dt)
 	elif u.pos.distance_to(u.guard) > 1.8:
-		_move_toward(u, u.guard, dt)
+		_chase(u, u.guard, dt)
+
+
+## Walk straight at a moving point, re-pathing now and then so coasts don't trap us.
+func _chase(u: SimUnit, to: Vector2, dt: float) -> void:
+	if u.repath_timer <= 0.0 or u.path.is_empty():
+		u.repath_timer = REPATH_INTERVAL
+		_path_to(u, to)
+	_follow_path(u, dt)
+
+
+## Advance along u.path. Returns true once the end is reached (or progress stalls near it).
+func _follow_path(u: SimUnit, dt: float) -> bool:
+	while u.path_i < u.path.size() - 1 and u.pos.distance_to(u.path[u.path_i]) < 0.8:
+		u.path_i += 1
+	if u.path_i >= u.path.size():
+		return true
+	var goal := u.path[u.path.size() - 1]
+	var d := u.pos.distance_to(goal)
+	u.stuck_time = u.stuck_time + dt if (d > u.last_dist - 0.002 and d < 4.0) else 0.0
+	u.last_dist = d
+	if d < 0.5 or u.stuck_time > 0.5:
+		return true
+	_step_toward(u, u.path[u.path_i], dt)
+	return false
+
+
+func _path_to(u: SimUnit, to: Vector2) -> void:
+	var nav := _nav_sea if u.naval else _nav_land
+	var from_c := map.cell_of(nearest_navigable(u.pos, u.naval))
+	var goal := nearest_navigable(to, u.naval)
+	var raw := nav.get_point_path(from_c, map.cell_of(goal), true)
+	if raw.is_empty():
+		u.path = PackedVector2Array([goal])
+	else:
+		raw[raw.size() - 1] = goal
+		u.path = _smooth(raw, u.naval)
+	u.path_i = 0
+	u.stuck_time = 0.0
+	u.last_dist = INF
+
+
+## Drop waypoints that can be skipped with a straight, unobstructed walk.
+func _smooth(path: PackedVector2Array, naval: bool) -> PackedVector2Array:
+	if path.size() <= 2:
+		return path
+	var out := PackedVector2Array([path[0]])
+	var i := 0
+	while i < path.size() - 1:
+		var j := mini(path.size() - 1, i + 40)
+		while j > i + 1 and not _clear_line(path[i], path[j], naval):
+			j -= 1
+		out.append(path[j])
+		i = j
+	return out
+
+
+func _clear_line(a: Vector2, b: Vector2, naval: bool) -> bool:
+	var steps := int(a.distance_to(b) / 0.5) + 1
+	for k in steps + 1:
+		if not navigable(a.lerp(b, float(k) / steps), naval):
+			return false
+	return true
+
+
+func _step_toward(u: SimUnit, to: Vector2, dt: float) -> void:
+	var delta := to - u.pos
+	var d := delta.length()
+	if d < 0.001:
+		return
+	var step := delta / d * minf(d, u.stats.speed * dt)
+	u.facing = delta.angle()
+	for candidate in [u.pos + step, u.pos + Vector2(step.x, 0), u.pos + Vector2(0, step.y)]:
+		if navigable(candidate, u.naval):
+			u.pos = candidate
+			u.moving = true
+			return
 
 
 func _go_idle(u: SimUnit) -> void:
 	u.order = {"kind": "idle"}
 	u.guard = u.pos
+	u.path = PackedVector2Array()
 	u.stuck_time = 0.0
 	u.last_dist = INF
 
 
-func _move_toward(u: SimUnit, to: Vector2, dt: float) -> void:
-	var delta := to - u.pos
-	var d := delta.length()
-	if d < 0.001:
-		return
-	u.pos += delta / d * minf(d, u.stats.speed * dt)
-	u.facing = delta.angle()
-	u.moving = true
+# ---------------------------------------------------------------- boats
 
+func _update_boarding(u: SimUnit, dt: float) -> void:
+	var boat := get_unit(u.order.boat)
+	if boat == null or not boat.is_deployed() or boat.cargo.size() >= boat.stats.capacity:
+		_go_idle(u)
+		return
+	if u.pos.distance_to(boat.pos) <= boat.radius + u.radius + BOARD_RANGE:
+		boat.cargo.append(u.id)
+		u.carrier = boat.id
+		u.pos = boat.pos
+		u.order = {"kind": "idle"}
+		u.path = PackedVector2Array()
+		u.target_id = 0
+		return
+	if u.repath_timer <= 0.0:
+		u.repath_timer = REPATH_INTERVAL
+		_path_to(u, nearest_navigable(boat.pos, false))
+	_follow_path(u, dt)
+
+
+func _disembark(boat: SimUnit) -> void:
+	var landing: Vector2 = boat.order.to
+	var shore := nearest_navigable(boat.pos, false)
+	var passengers: Array[SimUnit] = []
+	for id in boat.cargo:
+		var p := get_unit(id)
+		if p != null:
+			p.carrier = 0
+			p.pos = nearest_navigable(shore + Vector2(rng.randf_range(-1.5, 1.5), rng.randf_range(-1.5, 1.5)), false)
+			passengers.append(p)
+	boat.cargo.clear()
+	_go_idle(boat)
+	_formation(passengers, landing, "amove")
+
+
+# ---------------------------------------------------------------- combat
 
 func _nearest_enemy(u: SimUnit, max_range: float) -> SimUnit:
 	var best: SimUnit = null
 	var best_d := max_range
-	for e in units:
-		if not e.is_alive() or not are_enemies(u.owner, e.owner):
+	for e: SimUnit in _nearby(u.pos, max_range + 3.0):
+		if not e.is_alive() or not can_attack(u, e):
 			continue
 		var d := u.pos.distance_to(e.pos) - e.radius
 		if d < best_d:
@@ -338,10 +582,10 @@ func _attack(u: SimUnit, t: SimUnit) -> void:
 		dmg *= UnitTypes.HERO_AURA_MULT
 	u.cooldown = u.stats.cooldown
 	u.swing = 0.22
-	if u.type == "ranged":
+	if u.stats.range >= UnitTypes.RANGED_MIN:
 		shots.append({
 			"id": _new_id(), "from": u.pos, "target": t.id, "src": u.id, "dmg": dmg, "t": 0.0,
-			"dur": maxf(0.15, u.pos.distance_to(t.pos) / SHOT_SPEED), "last": t.pos,
+			"dur": maxf(0.15, u.pos.distance_to(t.pos) / SHOT_SPEED), "last": t.pos, "cannon": u.naval,
 		})
 	else:
 		_damage(t, dmg, u)
@@ -349,7 +593,7 @@ func _attack(u: SimUnit, t: SimUnit) -> void:
 
 func _hero_near(u: SimUnit) -> bool:
 	for h in units:
-		if h.type == "hero" and h.owner == u.owner and h.pos.distance_to(u.pos) < UnitTypes.HERO_AURA_RADIUS:
+		if h.type == "hero" and h.owner == u.owner and h.is_deployed() and h.pos.distance_to(u.pos) < UnitTypes.HERO_AURA_RADIUS:
 			return true
 	return false
 
@@ -357,8 +601,10 @@ func _hero_near(u: SimUnit) -> bool:
 func _damage(t: SimUnit, dmg: float, src: SimUnit) -> void:
 	t.hp -= dmg
 	t.flash = 0.15
+	if src != null:
+		t.last_hit_by = src.owner
 	# Fight back unless explicitly told to move.
-	if src != null and src.is_alive() and t.order.kind != "move" and t.target_id == 0:
+	if src != null and src.is_alive() and t.order.kind in ["idle", "amove"] and t.target_id == 0 and can_attack(t, src):
 		t.target_id = src.id
 
 
@@ -370,54 +616,115 @@ func _update_shots(dt: float) -> void:
 		if tgt != null:
 			s.last = tgt.pos
 		if s.t >= s.dur:
-			if tgt != null:
+			if tgt != null and tgt.is_deployed():
 				_damage(tgt, s.dmg, get_unit(s.src))
 			shots.remove_at(i)
 
 
-func _separate() -> void:
-	var n := units.size()
-	for i in n:
-		var a := units[i]
-		for j in range(i + 1, n):
-			var b := units[j]
-			var min_d := a.radius + b.radius
-			var delta := b.pos - a.pos
-			var d2 := delta.length_squared()
-			if d2 >= min_d * min_d:
-				continue
-			var d := sqrt(d2)
-			var normal := delta / d if d > 0.0001 else Vector2.RIGHT
-			var overlap := (min_d - d) * 0.5
-			# Bigger units get pushed around less.
-			var ma := a.radius * a.radius
-			var mb := b.radius * b.radius
-			a.pos -= normal * overlap * mb / (ma + mb)
-			b.pos += normal * overlap * ma / (ma + mb)
-	for u in units:
-		u.pos = _clamp_map(u.pos, 0.6)
-
-
 func _remove_dead() -> void:
+	# A sinking boat takes its passengers down with it.
+	for u in units:
+		if not u.is_alive() and u.naval:
+			for id in u.cargo:
+				var p: SimUnit = _by_id.get(id)
+				if p != null:
+					p.hp = 0.0
+					p.last_hit_by = u.last_hit_by
 	for i in range(units.size() - 1, -1, -1):
 		var u := units[i]
 		if u.is_alive():
 			continue
 		units.remove_at(i)
 		_by_id.erase(u.id)
+		if u.carrier != 0:
+			var boat: SimUnit = _by_id.get(u.carrier)
+			if boat != null:
+				boat.cargo.erase(u.id)
+		_pay_bounty(u)
 		unit_died.emit(u)
 
 
+func _pay_bounty(u: SimUnit) -> void:
+	var killer := u.last_hit_by
+	if killer < 0 or not players.has(killer) or not are_enemies(killer, u.owner):
+		return
+	var amount := roundi(UnitTypes.get_stats(u.type).cost * KILL_BOUNTY)
+	if not _mirror:
+		gold[killer] += amount
+	bounty_earned.emit(killer, amount, u.pos)
+
+
+# ---------------------------------------------------------------- crowding
+
+func _rebuild_buckets() -> void:
+	_buckets.clear()
+	for u in units:
+		if u.is_deployed():
+			var k := _bucket_key(u.pos)
+			if not _buckets.has(k):
+				_buckets[k] = []
+			_buckets[k].append(u)
+
+
+func _bucket_key(p: Vector2) -> int:
+	return int(p.x / BUCKET) + int(p.y / BUCKET) * 1000
+
+
+func _nearby(p: Vector2, r: float) -> Array:
+	var out := []
+	var x0 := int((p.x - r) / BUCKET)
+	var x1 := int((p.x + r) / BUCKET)
+	var y0 := int((p.y - r) / BUCKET)
+	var y1 := int((p.y + r) / BUCKET)
+	for y in range(y0, y1 + 1):
+		for x in range(x0, x1 + 1):
+			var k := x + y * 1000
+			if _buckets.has(k):
+				out.append_array(_buckets[k])
+	return out
+
+
+## Push overlapping units apart (land units with land units, boats with boats).
+func _separate() -> void:
+	_rebuild_buckets()
+	for a in units:
+		if not a.is_deployed():
+			continue
+		for b: SimUnit in _nearby(a.pos, 3.0):
+			if b.id <= a.id or b.naval != a.naval:
+				continue
+			var min_d: float = a.radius + b.radius
+			var delta: Vector2 = b.pos - a.pos
+			var d2 := delta.length_squared()
+			if d2 >= min_d * min_d:
+				continue
+			var d := sqrt(d2)
+			var normal := delta / d if d > 0.0001 else Vector2.RIGHT
+			var overlap := (min_d - d) * 0.5
+			# Bigger units get pushed around less; nobody gets pushed off their terrain.
+			var ma := a.radius * a.radius
+			var mb: float = b.radius * b.radius
+			var na: Vector2 = a.pos - normal * overlap * mb / (ma + mb)
+			var nb: Vector2 = b.pos + normal * overlap * ma / (ma + mb)
+			if navigable(na, a.naval):
+				a.pos = na
+			if navigable(nb, b.naval):
+				b.pos = nb
+
+
+# ---------------------------------------------------------------- territory
+
 func _update_zones(dt: float) -> void:
 	for z in zones:
-		# Count units inside by alliance; remember the strongest player of each alliance.
+		# Count land units at the capital by alliance; remember each alliance's strongest player.
 		var counts := {}
 		var per_player := {}
-		for u in units:
-			if u.pos.distance_to(z.pos) <= z.radius:
-				var al := alliance_of(u.owner) if u.owner != NEUTRAL else NEUTRAL
-				counts[al] = counts.get(al, 0) + 1
-				per_player[u.owner] = per_player.get(u.owner, 0) + 1
+		for u: SimUnit in _nearby(z.pos, z.radius):
+			if u.naval or u.pos.distance_to(z.pos) > z.radius:
+				continue
+			var al := alliance_of(u.owner) if u.owner != NEUTRAL else NEUTRAL
+			counts[al] = counts.get(al, 0) + 1
+			per_player[u.owner] = per_player.get(u.owner, 0) + 1
 		var owner_al := alliance_of(z.owner) if z.owner != NEUTRAL else NEUTRAL
 		if counts.size() == 1:
 			var al: int = counts.keys()[0]
@@ -440,7 +747,7 @@ func _update_zones(dt: float) -> void:
 						_capture(z, lead)
 				continue
 		# Empty, or only defenders present: progress decays. Contested: frozen.
-		if counts.is_empty() or (counts.size() == 1 and counts.has(owner_al)) or (counts.size() == 1 and counts.has(NEUTRAL)):
+		if counts.is_empty() or (counts.size() == 1 and (counts.has(owner_al) or counts.has(NEUTRAL))):
 			z.progress = maxf(0.0, z.progress - dt / CAPTURE_TIME * 0.75)
 			if z.progress == 0.0:
 				z.capture_alliance = NEUTRAL
@@ -467,6 +774,7 @@ func _capture(z: SimZone, player: int) -> void:
 	z.capture_alliance = NEUTRAL
 	z.capturer = NEUTRAL
 	z.rally = _default_rally(z)
+	z.sea_rally = z.port_pos
 	zone_captured.emit(z, player)
 
 
@@ -498,7 +806,7 @@ func _end(winning_alliance: int) -> void:
 
 func _add_unit(owner: int, type: String, p: Vector2, id := 0) -> SimUnit:
 	var u := SimUnit.new(id if id > 0 else _new_id(), owner, type, p)
-	u.facing = (map_size / 2.0 - p).angle()
+	u.facing = _toward_center(p).angle()
 	u.cooldown = rng.randf() * 0.5
 	units.append(u)
 	_by_id[u.id] = u
@@ -507,23 +815,29 @@ func _add_unit(owner: int, type: String, p: Vector2, id := 0) -> SimUnit:
 
 
 func _spawn_at(z: SimZone, type: String) -> void:
-	var dir := (map_size / 2.0 - z.pos).normalized()
 	var jitter := Vector2(rng.randf_range(-1, 1), rng.randf_range(-1, 1))
-	var u := _add_unit(z.owner, type, z.pos + dir * 1.5 + jitter)
-	var to := _clamp_map(z.rally + jitter * 1.5)
-	u.order = {"kind": "move", "to": to}
-	u.guard = to
+	var u: SimUnit
+	if UnitTypes.get_stats(type).naval:
+		u = _add_unit(z.owner, type, z.port_pos)
+		_path_to(u, z.sea_rally + jitter * 2.0)
+	else:
+		u = _add_unit(z.owner, type, nearest_navigable(z.pos + _toward_center(z.pos) * 1.5 + jitter, false))
+		_path_to(u, z.rally + jitter * 1.5)
+	u.order = {"kind": "move", "to": u.path[u.path.size() - 1]}
+	u.guard = u.order.to
+
+
+func _toward_center(p: Vector2) -> Vector2:
+	var dir := map_size / 2.0 - p
+	return dir.normalized() if dir.length() > 0.1 else Vector2.RIGHT
 
 
 func _default_rally(z: SimZone) -> Vector2:
-	var dir := (map_size / 2.0 - z.pos).normalized()
-	if dir == Vector2.ZERO:
-		dir = Vector2.RIGHT
-	return z.pos + dir * (z.radius + 2.0)
+	return map.nearest(z.pos + _toward_center(z.pos) * (z.radius + 2.0), true)
 
 
 ## Grid positions for n units centred on `at`, with row 0 furthest toward `fwd`.
-func _formation_slots(n: int, at: Vector2, fwd: Vector2) -> Array[Vector2]:
+func _formation_slots(n: int, at: Vector2, fwd: Vector2, spacing: float, naval: bool) -> Array[Vector2]:
 	var side := Vector2(-fwd.y, fwd.x)
 	var cols := ceili(sqrt(n * 1.6))
 	var rows := ceili(float(n) / cols)
@@ -532,38 +846,37 @@ func _formation_slots(n: int, at: Vector2, fwd: Vector2) -> Array[Vector2]:
 		var row := i / cols
 		var col := i % cols
 		var in_row := mini(cols, n - row * cols)
-		var offset := (col - (in_row - 1) / 2.0) * FORMATION_SPACING
-		var ahead := ((rows - 1) / 2.0 - row) * FORMATION_SPACING
-		out.append(_clamp_map(at + side * offset + fwd * ahead))
+		var offset := (col - (in_row - 1) / 2.0) * spacing
+		var ahead := ((rows - 1) / 2.0 - row) * spacing
+		var p := at + side * offset + fwd * ahead
+		out.append(nearest_navigable(p, naval) if _nav_land != null else p)
 	return out
 
 
-## Lines the group up facing its destination: heavies in front, archers at the back.
-func _formation(group: Array[SimUnit], to: Vector2, kind: String) -> void:
+## Lines the group up facing its destination (heavies in front, archers at the back)
+## and gives each unit its own path there.
+func _formation(group: Array, to: Vector2, kind: String) -> void:
 	var n := group.size()
 	if n == 0:
 		return
+	var naval: bool = group[0].naval
+	var goal := nearest_navigable(to, naval)
 	var center := Vector2.ZERO
 	for u in group:
 		center += u.pos
 	center /= n
-	var fwd := to - center
+	var fwd := goal - center
 	fwd = fwd.normalized() if fwd.length() > 0.5 else Vector2.RIGHT
-	var rank := {"heavy": 0, "infantry": 1, "hero": 2, "ranged": 3}
+	var rank := {"heavy": 0, "infantry": 1, "hero": 2, "ranged": 3, "galleon": 0, "sloop": 1}
 	var sorted := group.duplicate()
 	sorted.sort_custom(func(a: SimUnit, b: SimUnit) -> bool: return rank[a.type] < rank[b.type])
-	var spots := _formation_slots(n, to, fwd)
+	var spots := _formation_slots(n, goal, fwd, BOAT_SPACING if naval else FORMATION_SPACING, naval)
 	for i in n:
 		var u: SimUnit = sorted[i]
 		u.order = {"kind": kind, "to": spots[i]}
 		u.guard = spots[i]
 		u.target_id = 0
-		u.stuck_time = 0.0
-		u.last_dist = INF
-
-
-func _clamp_map(p: Vector2, margin := 1.0) -> Vector2:
-	return Vector2(clampf(p.x, margin, map_size.x - margin), clampf(p.y, margin, map_size.y - margin))
+		_path_to(u, spots[i])
 
 
 func _new_id() -> int:
@@ -573,8 +886,8 @@ func _new_id() -> int:
 
 # ---------------------------------------------------------------- network snapshots
 
-const UNIT_STRIDE := 10
-const SHOT_STRIDE := 7
+const UNIT_STRIDE := 12
+const SHOT_STRIDE := 8
 
 
 ## Everything a client needs to draw the game, packed compactly.
@@ -583,19 +896,19 @@ func encode_snapshot() -> Dictionary:
 	u.resize(units.size() * UNIT_STRIDE)
 	var i := 0
 	for x in units:
-		var vals := [x.id, x.owner, UnitTypes.ORDER.find(x.type), x.pos.x, x.pos.y, x.hp, x.facing, float(x.moving), x.swing, x.flash]
-		for v in vals:
+		for v in [x.id, x.owner, UnitTypes.ORDER.find(x.type), x.pos.x, x.pos.y, x.hp, x.facing,
+				float(x.moving), x.swing, x.flash, x.carrier, x.last_hit_by]:
 			u[i] = v
 			i += 1
 	var s := PackedFloat32Array()
 	for x in shots:
-		s.append_array([x.id, x.from.x, x.from.y, x.last.x, x.last.y, x.t, x.dur])
+		s.append_array([x.id, x.from.x, x.from.y, x.last.x, x.last.y, x.t, x.dur, float(x.cannon)])
 	var z := []
 	for x in zones:
 		var q := []
 		for item in x.queue:
 			q.append([UnitTypes.ORDER.find(item.type), item.t])
-		z.append([x.owner, x.capturer, x.capture_alliance, x.progress, x.rally, q])
+		z.append([x.owner, x.capturer, x.capture_alliance, x.progress, x.rally, q, x.sea_rally])
 	return {"time": time, "units": u, "shots": s, "zones": z, "gold": gold, "winner": winner}
 
 
@@ -618,15 +931,21 @@ func apply_snapshot(snap: Dictionary) -> void:
 		x.moving = u[i + 7] > 0.5
 		x.swing = u[i + 8]
 		x.flash = u[i + 9]
-	for x in units.duplicate():
+		x.carrier = int(u[i + 10])
+		x.last_hit_by = int(u[i + 11])
+	for x in units:
+		x.cargo.clear()
+	for x in units:
 		if not seen.has(x.id):
 			x.hp = 0.0
+		elif x.carrier != 0 and _by_id.has(x.carrier):
+			_by_id[x.carrier].cargo.append(x.id)
 	_remove_dead()
 
 	shots.clear()
 	var s: PackedFloat32Array = snap.shots
 	for i in range(0, s.size(), SHOT_STRIDE):
-		shots.append({"id": int(s[i]), "from": Vector2(s[i + 1], s[i + 2]), "last": Vector2(s[i + 3], s[i + 4]), "t": s[i + 5], "dur": s[i + 6]})
+		shots.append({"id": int(s[i]), "from": Vector2(s[i + 1], s[i + 2]), "last": Vector2(s[i + 3], s[i + 4]), "t": s[i + 5], "dur": s[i + 6], "cannon": s[i + 7] > 0.5})
 
 	for i in zones.size():
 		var z := zones[i]
@@ -642,6 +961,7 @@ func apply_snapshot(snap: Dictionary) -> void:
 		z.capture_alliance = d[2]
 		z.progress = new_progress
 		z.rally = d[4]
+		z.sea_rally = d[6]
 		z.queue.clear()
 		for item in d[5]:
 			z.queue.append({"type": UnitTypes.ORDER[int(item[0])], "t": item[1]})

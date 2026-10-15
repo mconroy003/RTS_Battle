@@ -1,28 +1,24 @@
 class_name WorldBuilder
 extends RefCounted
-## Builds the static scenery: lighting, ground with dirt roads, surrounding hills, trees, rocks.
+## Builds the static scenery from a MapDef: lighting, land and sea floor, the water surface,
+## country borders, docks, trees and rocks. Also builds one flat "tint" mesh per country
+## that ZoneView colours by owner.
 
-const MARGIN := 35.0
-const CELL := 1.25
+const MARGIN := 30.0
+const CELL := 2.0  # terrain mesh resolution (the map grid itself is finer)
 const SKY := Color("a9c4d6")
+const WATER_Y := -0.4
+const SEA_FLOOR := -2.4
+const BORDER_WIDTH := 0.35
 
 
 static func build(root: Node3D, map: MapDef) -> void:
 	_environment(root)
-	var road := _road_distance_field(map)
-	_ground(root, road, map)
-	_decor(root, road, map)
-
-
-static func height_at(x: float, z: float, size: Vector2) -> float:
-	var outside := maxf(maxf(-x, x - size.x), maxf(maxf(-z, z - size.y), 0.0))
-	if outside <= 0.0:
-		return 0.0
-	return minf(outside, 12.0) * 0.45 * (0.75 + 0.25 * _noise(x, z))
-
-
-static func _noise(x: float, z: float) -> float:
-	return sin(x * 0.31 + z * 0.17) * 0.5 + sin(x * 0.07 - z * 0.23 + 1.3) * 0.35 + sin(x * 0.9 + z * 0.7) * 0.15
+	_ground(root, map)
+	_water(root, map)
+	_borders(root, map)
+	_docks(root, map)
+	_decor(root, map)
 
 
 static func _environment(root: Node3D) -> void:
@@ -35,7 +31,7 @@ static func _environment(root: Node3D) -> void:
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.fog_enabled = true
 	env.fog_light_color = SKY
-	env.fog_density = 0.002
+	env.fog_density = 0.0015
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
 	root.add_child(world_env)
@@ -49,64 +45,46 @@ static func _environment(root: Node3D) -> void:
 	root.add_child(sun)
 
 
-## Grid of "distance to the nearest road", sampled every CELL units.
-class RoadField:
-	var origin: Vector2
-	var cols: int
-	var rows: int
-	var dist: PackedFloat32Array
-
-	func at(x: float, z: float) -> float:
-		var i := clampi(roundi((x - origin.x) / CELL), 0, cols)
-		var j := clampi(roundi((z - origin.y) / CELL), 0, rows)
-		return dist[j * (cols + 1) + i]
+static func _noise(x: float, z: float) -> float:
+	return sin(x * 0.31 + z * 0.17) * 0.5 + sin(x * 0.07 - z * 0.23 + 1.3) * 0.35 + sin(x * 0.9 + z * 0.7) * 0.15
 
 
-static func _road_distance_field(map: MapDef) -> RoadField:
-	var f := RoadField.new()
-	f.origin = Vector2(-MARGIN, -MARGIN)
-	f.cols = int((map.size.x + 2 * MARGIN) / CELL)
-	f.rows = int((map.size.y + 2 * MARGIN) / CELL)
-	f.dist.resize((f.cols + 1) * (f.rows + 1))
-	f.dist.fill(99.0)
-	var reach := 6.0
-	for p in map.road_points():
-		var i0 := int((p.x - reach - f.origin.x) / CELL)
-		var j0 := int((p.y - reach - f.origin.y) / CELL)
-		var span := int(reach * 2 / CELL) + 2
-		for j in range(maxi(j0, 0), mini(j0 + span, f.rows + 1)):
-			for i in range(maxi(i0, 0), mini(i0 + span, f.cols + 1)):
-				var gp := f.origin + Vector2(i, j) * CELL
-				var idx := j * (f.cols + 1) + i
-				f.dist[idx] = minf(f.dist[idx], gp.distance_to(p))
-	return f
+## Distance (in grid cells, capped) from a land point to the nearest sea.
+static func _coast_distance(map: MapDef, p: Vector2, cap: int) -> int:
+	for r in range(1, cap + 1):
+		for d in [Vector2(r, 0), Vector2(-r, 0), Vector2(0, r), Vector2(0, -r), Vector2(r, r) * 0.7, Vector2(-r, r) * 0.7, Vector2(r, -r) * 0.7, Vector2(-r, -r) * 0.7]:
+			if not map.is_land(p + d):
+				return r
+	return cap + 1
 
 
-static func _ground(root: Node3D, road: RoadField, map: MapDef) -> void:
-	var size := map.size
+static func _ground(root: Node3D, map: MapDef) -> void:
 	var grass := Color(0.33, 0.5, 0.22)
-	var dirt := Color(0.62, 0.5, 0.33)
-	var forest := Color(0.2, 0.32, 0.15)
-	var w := road.cols + 1
+	var sand := Color(0.78, 0.71, 0.5)
+	var floor_col := Color(0.18, 0.3, 0.32)
+	var cols := int((map.size.x + 2 * MARGIN) / CELL)
+	var rows := int((map.size.y + 2 * MARGIN) / CELL)
 	var points := PackedVector3Array()
 	var colors := PackedColorArray()
-	for j in road.rows + 1:
-		for i in road.cols + 1:
-			var x := road.origin.x + i * CELL
-			var z := road.origin.y + j * CELL
+	for j in rows + 1:
+		for i in cols + 1:
+			var x := -MARGIN + i * CELL
+			var z := -MARGIN + j * CELL
+			var p := Vector2(x, z)
 			var n := _noise(x, z)
-			points.append(Vector3(x, height_at(x, z, size), z))
-			var inside := x >= 0 and x <= size.x and z >= 0 and z <= size.y
-			if inside:
+			if map.is_land(p):
+				var coast := _coast_distance(map, p, 3)
 				var g := Color(grass.r + 0.05 * n, grass.g + 0.06 * n, grass.b + 0.03 * n)
-				colors.append(dirt.lerp(g, clampf((road.dist[j * w + i] - 1.4) / 0.8, 0.0, 1.0)))
+				points.append(Vector3(x, 0.0 if coast > 1 else -0.15, z))
+				colors.append(sand if coast <= 1 else (sand.lerp(g, 0.6) if coast == 2 else g))
 			else:
-				colors.append(Color(forest.r + 0.03 * n, forest.g + 0.04 * n, forest.b))
-
+				points.append(Vector3(x, SEA_FLOOR + 0.3 * n, z))
+				colors.append(floor_col)
+	var w := cols + 1
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for j in road.rows:
-		for i in road.cols:
+	for j in rows:
+		for i in cols:
 			var a := j * w + i
 			var b := a + 1
 			var c := a + w
@@ -135,8 +113,109 @@ static func _tri(st: SurfaceTool, pts: PackedVector3Array, cols: PackedColorArra
 		st.add_vertex(pts[k])
 
 
-static func _decor(root: Node3D, road: RoadField, map: MapDef) -> void:
-	var size := map.size
+static func _water(root: Node3D, map: MapDef) -> void:
+	var plane := PlaneMesh.new()
+	plane.size = map.size + Vector2.ONE * MARGIN * 2.0
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.17, 0.45, 0.62, 0.8)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = 0.15
+	mat.metallic = 0.1
+	var water := MeshInstance3D.new()
+	water.name = "Water"
+	water.mesh = plane
+	water.material_override = mat
+	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	water.position = Vector3(map.size.x / 2.0, WATER_Y, map.size.y / 2.0)
+	root.add_child(water)
+
+
+## Flat meshes covering each country's land, built from horizontal runs of grid cells.
+static func country_tint_meshes(map: MapDef) -> Array[ArrayMesh]:
+	var tools: Array[SurfaceTool] = []
+	for i in map.zones.size():
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st.set_normal(Vector3.UP)
+		tools.append(st)
+	var c := MapDef.CELL
+	for y in map.rows:
+		var x := 0
+		while x < map.cols:
+			var id := map.country[y * map.cols + x]
+			var end := x
+			while end + 1 < map.cols and map.country[y * map.cols + end + 1] == id:
+				end += 1
+			if id >= 0:
+				var st := tools[id]
+				var x0 := x * c
+				var x1 := (end + 1) * c
+				var z0 := y * c
+				var z1 := (y + 1) * c
+				for v in [Vector3(x0, 0, z0), Vector3(x1, 0, z0), Vector3(x0, 0, z1), Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(x0, 0, z1)]:
+					st.add_vertex(v + Vector3(0, 0.05, 0))
+			x = end + 1
+	var out: Array[ArrayMesh] = []
+	for st in tools:
+		out.append(st.commit())
+	return out
+
+
+## Dark strips along every edge where two countries meet.
+static func _borders(root: Node3D, map: MapDef) -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_normal(Vector3.UP)
+	var h := BORDER_WIDTH / 2.0
+	var c := MapDef.CELL
+	for y in map.rows:
+		for x in map.cols:
+			var id := map.country[y * map.cols + x]
+			if id < 0:
+				continue
+			if x + 1 < map.cols:
+				var right := map.country[y * map.cols + x + 1]
+				if right >= 0 and right != id:
+					_quad(st, Vector2((x + 1) * c - h, y * c), Vector2((x + 1) * c + h, (y + 1) * c))
+			if y + 1 < map.rows:
+				var down := map.country[(y + 1) * map.cols + x]
+				if down >= 0 and down != id:
+					_quad(st, Vector2(x * c, (y + 1) * c - h), Vector2((x + 1) * c, (y + 1) * c + h))
+	var borders := MeshInstance3D.new()
+	borders.name = "Borders"
+	borders.mesh = st.commit()
+	borders.material_override = Palette.flat(Color("3b2f22"), 0.55)
+	borders.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(borders)
+
+
+static func _quad(st: SurfaceTool, a: Vector2, b: Vector2) -> void:
+	var y := 0.07
+	for v in [Vector3(a.x, y, a.y), Vector3(b.x, y, a.y), Vector3(a.x, y, b.y), Vector3(b.x, y, a.y), Vector3(b.x, y, b.y), Vector3(a.x, y, b.y)]:
+		st.add_vertex(v)
+
+
+## A wooden pier from the shore out toward each port's launch point.
+static func _docks(root: Node3D, map: MapDef) -> void:
+	var wood := Palette.mat(UnitModels.WOOD)
+	for z in map.zones:
+		if not z.port:
+			continue
+		var sea: Vector2 = z.port_pos
+		var shore := map.nearest(sea, true)
+		var dir := sea - shore
+		var length := maxf(2.0, dir.length() - 1.5)
+		var dock := Node3D.new()
+		dock.position = Vector3(shore.x, 0, shore.y)
+		dock.rotation.y = atan2(dir.x, dir.y)
+		Palette.part(dock, Palette.box(2.2, 0.2, length), wood, Vector3(0, -0.05, length / 2.0))
+		for k in range(0, int(length) + 1, 3):
+			for s in [-1.0, 1.0]:
+				Palette.part(dock, Palette.cylinder(0.12, 0.12, 2.0, 5), wood, Vector3(s, -0.9, k))
+		root.add_child(dock)
+
+
+static func _decor(root: Node3D, map: MapDef) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 42
 	var holder := Node3D.new()
@@ -145,45 +224,35 @@ static func _decor(root: Node3D, road: RoadField, map: MapDef) -> void:
 	var trunk := Palette.mat(UnitModels.WOOD)
 	var leaf_a := Palette.mat(Color("2f5a25"))
 	var leaf_b := Palette.mat(Color("3f7531"))
-	var trees := 0
-	var tree_goal := int(170 * size.x * size.y / 6000.0)
-	for attempt in tree_goal * 6:
-		if trees >= tree_goal:
-			break
-		var x := rng.randf_range(-12, size.x + 12)
-		var z := rng.randf_range(-12, size.y + 12)
-		var k := rng.randf()
-		var s := rng.randf_range(0.9, 1.7)
-		var inside := x > 1 and x < size.x - 1 and z > 1 and z < size.y - 1
-		if inside and (k > 0.3 or road.at(x, z) < 5.0 or _near_zone(map, x, z, 4.0)):
-			continue
-		var tree := Node3D.new()
-		tree.position = Vector3(x, height_at(x, z, size), z)
-		tree.scale = Vector3.ONE * s
-		tree.rotation.y = k * TAU
-		Palette.part(tree, Palette.cylinder(0.18, 0.25, 1.2, 5), trunk, Vector3(0, 0.6, 0))
-		Palette.part(tree, Palette.cylinder(0.0, 1.3, 2.2, 6), leaf_a if k < 0.5 else leaf_b, Vector3(0, 2.0, 0))
-		Palette.part(tree, Palette.cylinder(0.0, 0.95, 1.8, 6), leaf_b, Vector3(0, 3.1, 0))
-		holder.add_child(tree)
-		trees += 1
 	var rock_mat := Palette.mat(Color("8f8e86"))
+	var trees := 0
 	var rocks := 0
-	var rock_goal := int(22 * size.x * size.y / 6000.0)
-	for attempt in rock_goal * 10:
-		if rocks >= rock_goal:
+	for attempt in 6000:
+		if trees >= 260 and rocks >= 40:
 			break
-		var x := rng.randf_range(3, size.x - 3)
-		var z := rng.randf_range(3, size.y - 3)
-		var s := rng.randf_range(0.5, 1.2)
-		if road.at(x, z) < 3.5 or _near_zone(map, x, z, 2.0):
+		var p := Vector2(rng.randf() * map.size.x, rng.randf() * map.size.y)
+		var k := rng.randf()
+		var s := rng.randf_range(0.9, 1.6)
+		if not map.is_land(p) or _coast_distance(map, p, 3) <= 3 or _near_capital(map, p, 5.0):
 			continue
-		var rock := Palette.part(holder, Palette.sphere(1.0, 5), rock_mat, Vector3(x, s * 0.25, z), Vector3(rng.randf(), rng.randf() * TAU, 0))
-		rock.scale = Vector3(s, s * 0.7, s)
-		rocks += 1
+		if k < 0.85 and trees < 260:
+			var tree := Node3D.new()
+			tree.position = Vector3(p.x, 0, p.y)
+			tree.scale = Vector3.ONE * s
+			tree.rotation.y = k * TAU
+			Palette.part(tree, Palette.cylinder(0.18, 0.25, 1.2, 5), trunk, Vector3(0, 0.6, 0))
+			Palette.part(tree, Palette.cylinder(0.0, 1.3, 2.2, 6), leaf_a if k < 0.4 else leaf_b, Vector3(0, 2.0, 0))
+			Palette.part(tree, Palette.cylinder(0.0, 0.95, 1.8, 6), leaf_b, Vector3(0, 3.1, 0))
+			holder.add_child(tree)
+			trees += 1
+		elif rocks < 40:
+			var rock := Palette.part(holder, Palette.sphere(1.0, 5), rock_mat, Vector3(p.x, s * 0.2, p.y), Vector3(k, k * 9.0, 0))
+			rock.scale = Vector3(s, s * 0.7, s) * 0.8
+			rocks += 1
 
 
-static func _near_zone(map: MapDef, x: float, z: float, extra: float) -> bool:
-	for d in map.zones:
-		if Vector2(x, z).distance_to(d.pos) < d.radius + extra:
+static func _near_capital(map: MapDef, p: Vector2, extra: float) -> bool:
+	for z in map.zones:
+		if p.distance_to(z.pos) < z.radius + extra:
 			return true
 	return false

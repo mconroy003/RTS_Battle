@@ -62,3 +62,29 @@ static func build(body: Node3D, weapon: Node3D, type: String, team: int) -> void
 			weapon.position = Vector3(0.55, 1.15, 0.1)
 			Palette.part(weapon, Palette.box(0.1, 0.1, 1.5), Palette.mat(Color("fff6d0"), Color("b08a20")), Vector3(0, 0.05, 0.75))
 			Palette.part(weapon, Palette.box(0.4, 0.1, 0.1), gold, Vector3(0, 0.05, 0))
+		"sloop":
+			var hull := Palette.mat(Color("6b4a2c"))
+			var sail := Palette.mat(Color("efe6d0"))
+			Palette.part(body, Palette.box(1.3, 0.6, 3.4), hull, Vector3(0, 0.2, 0))
+			Palette.part(body, Palette.cylinder(0.0, 0.65, 1.0, 4), hull, Vector3(0, 0.2, 2.1), Vector3(PI / 2, PI / 4, 0))
+			Palette.part(body, Palette.box(1.1, 0.08, 3.0), Palette.mat(WOOD), Vector3(0, 0.52, 0))
+			Palette.part(body, Palette.cylinder(0.07, 0.07, 3.2, 5), Palette.mat(WOOD), Vector3(0, 2.1, 0.2))
+			Palette.part(body, Palette.box(0.05, 2.0, 1.6), sail, Vector3(0.05, 2.2, -0.3))
+			Palette.part(body, Palette.box(0.06, 0.5, 0.8), main, Vector3(0.05, 3.5, 0.2))
+			weapon.position = Vector3(0, 0.6, -1.2)
+		"galleon":
+			var hull := Palette.mat(Color("553821"))
+			var sail := Palette.mat(Color("efe6d0"))
+			Palette.part(body, Palette.box(2.1, 1.0, 4.8), hull, Vector3(0, 0.35, 0))
+			Palette.part(body, Palette.cylinder(0.0, 1.05, 1.4, 4), hull, Vector3(0, 0.35, 3.0), Vector3(PI / 2, PI / 4, 0))
+			Palette.part(body, Palette.box(2.0, 1.0, 1.4), hull, Vector3(0, 1.2, -1.8))
+			Palette.part(body, Palette.box(1.9, 0.1, 4.4), Palette.mat(WOOD), Vector3(0, 0.88, 0))
+			Palette.part(body, Palette.box(2.15, 0.25, 4.85), main, Vector3(0, 0.75, 0))
+			for z in [0.9, -0.4]:
+				Palette.part(body, Palette.cylinder(0.09, 0.09, 4.2, 5), Palette.mat(WOOD), Vector3(0, 2.9, z))
+				Palette.part(body, Palette.box(2.4, 1.6, 0.06), sail, Vector3(0, 3.2, z + 0.1))
+				Palette.part(body, Palette.box(1.6, 0.5, 0.07), main, Vector3(0, 4.4, z + 0.1))
+			for side in [-1.0, 1.0]:
+				for z in [-0.8, 0.4, 1.6]:
+					Palette.part(body, Palette.cylinder(0.12, 0.12, 0.6, 6), Palette.mat(Color("2a2f34")), Vector3(side * 1.15, 0.6, z), Vector3(0, 0, PI / 2))
+			weapon.position = Vector3(0, 0.6, -1.2)

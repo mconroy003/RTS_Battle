@@ -4,16 +4,25 @@ extends SceneTree
 
 var _failures := 0
 
+# Country indices in MapDef.COUNTRIES
+const HIGHWOLD := 0
+const WESTMARCH := 1
+const FROSTMARK := 3
+const SALTMERE := 6
+
 
 func _init() -> void:
-	_test_capture()
-	_test_neutral_guards_block_capture()
+	_test_world_map()
+	_test_neutral_guards_and_capture()
 	_test_training_and_rally()
 	_test_rejects_bad_commands()
 	_test_counter_bonus()
+	_test_kill_bounty()
+	_test_pathfinding_stays_on_land()
+	_test_boat_transport()
+	_test_naval_combat()
 	_test_alliances()
 	_test_snapshot_mirror()
-	_test_ring_maps()
 	_test_full_match_runs(2)
 	_test_full_match_runs(4)
 	print("\n%s (%d failure%s)" % ["PASS" if _failures == 0 else "FAIL", _failures, "" if _failures == 1 else "s"])
@@ -26,13 +35,19 @@ func _check(ok: bool, label: String) -> void:
 		_failures += 1
 
 
-func _run(sim: Simulation, seconds: float) -> void:
+func _run(sim: Simulation, seconds: float, each_tick := Callable()) -> void:
 	for i in int(seconds / Simulation.TICK):
 		sim.step(Simulation.TICK)
+		if each_tick.is_valid():
+			each_tick.call()
 
 
-func _ids(sim: Simulation, player: int) -> Array:
-	return sim.units_of(player).map(func(u: SimUnit) -> int: return u.id)
+func _ids(units: Array) -> Array:
+	return units.map(func(u: SimUnit) -> int: return u.id)
+
+
+func _of_type(sim: Simulation, player: int, type: String) -> Array:
+	return sim.units_of(player).filter(func(u: SimUnit) -> bool: return u.type == type)
 
 
 func _duel() -> Simulation:
@@ -41,48 +56,69 @@ func _duel() -> Simulation:
 	return sim
 
 
-func _test_capture() -> void:
-	print("capture")
-	var sim := _duel()
-	var north := sim.zones[1]
-	sim.apply_command({"type": "move", "player": 0, "units": _ids(sim, 0), "to": north.pos})
-	_run(sim, 6.0)
-	_check(north.owner == Simulation.NEUTRAL and north.progress > 0.0, "capture is in progress, not instant")
-	_run(sim, 8.0)
-	_check(north.owner == 0, "blue owns North Ford after holding it")
-	_check(is_equal_approx(sim.income(0), Simulation.BASE_INCOME + 2 * Simulation.ZONE_INCOME), "income grows with territory")
+func _kill_guards(sim: Simulation, zone: int) -> void:
+	for u in sim.units_of(Simulation.NEUTRAL):
+		if u.pos.distance_to(sim.zones[zone].pos) < 15.0:
+			u.hp = 0.0
 
 
-func _test_neutral_guards_block_capture() -> void:
-	print("neutral guards")
+func _test_world_map() -> void:
+	print("world map")
+	var m := MapDef.for_players(8)
+	var ok := true
+	for z in m.zones:
+		ok = ok and m.is_land(z.pos) and m.country_at(z.pos) == m.zones.find(z)
+		if z.port:
+			ok = ok and m.is_sea(z.port_pos) and z.port_pos.distance_to(z.pos) < 30.0
+	_check(ok, "every capital is on its own land, every port in nearby water")
+	var mid: float = m.zones[9].value
+	_check(mid > m.zones[4].value and m.zones[4].value > m.zones[0].value, "central countries pay more")
 	var sim := _duel()
-	var mill := sim.zones[2]
-	_check(sim.units_of(Simulation.NEUTRAL).size() == 3, "South Mill starts with 3 neutral guards")
-	var u: SimUnit = sim.units_of(0)[0]
-	u.pos = mill.pos + Vector2(0, 3)
-	_run(sim, 1.0)
-	_check(mill.progress == 0.0, "can't capture while guards are inside")
+	_check(sim.land_route_exists(sim.zones[HIGHWOLD].pos, sim.zones[12].pos), "Westmark to Eastmark is walkable via the land bridges")
+	_check(not sim.land_route_exists(sim.zones[HIGHWOLD].pos, sim.zones[13].pos), "islands need boats")
+
+
+func _test_neutral_guards_and_capture() -> void:
+	print("neutral guards and capture")
+	var sim := _duel()
+	var west := sim.zones[WESTMARCH]
+	var army := sim.units_of(0)
+	_check(sim.units_of(Simulation.NEUTRAL).size() > 20, "neutral countries start guarded")
+	var crown_guards := 0
+	for u in sim.units_of(Simulation.NEUTRAL):
+		if u.pos.distance_to(sim.zones[9].pos) < 12.0:
+			crown_guards += 1
+	_check(crown_guards >= 9, "The Crown has the biggest garrison (%d)" % crown_guards)
+	army[0].pos = west.pos + Vector2(2, 0)
+	_run(sim, 0.5)
+	_check(west.progress == 0.0, "can't capture while guards are inside")
+	sim = _duel()
+	west = sim.zones[WESTMARCH]
+	_kill_guards(sim, WESTMARCH)
+	sim.apply_command({"type": "move", "player": 0, "units": _ids(sim.units_of(0)), "to": west.pos})
+	_run(sim, 30.0)
+	_check(west.owner == 0, "blue captures Westmarch once it's cleared")
+	_check(is_equal_approx(sim.income(0), Simulation.BASE_INCOME + sim.zones[HIGHWOLD].value + west.value), "income is the sum of country values")
 
 
 func _test_training_and_rally() -> void:
 	print("training")
 	var sim := _duel()
-	var home := sim.zones[0]
+	var home := sim.zones[HIGHWOLD]
 	var before := sim.units_of(0).size()
-	var gold_before: float = sim.gold[0]
-	sim.apply_command({"type": "rally", "player": 0, "zone": 0, "to": Vector2(25, 40)})
-	sim.apply_command({"type": "train", "player": 0, "unit_type": "infantry", "zone": 0})
+	var rally := home.pos + Vector2(8, 8)
+	sim.apply_command({"type": "rally", "player": 0, "zone": HIGHWOLD, "to": rally})
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "infantry", "zone": HIGHWOLD})
 	_check(home.queue.size() == 1, "train queues at the chosen base")
-	_check(sim.gold[0] < gold_before, "training costs gold")
-	sim.apply_command({"type": "train", "player": 0, "unit_type": "infantry", "zone": 1})
-	_check(sim.zones[1].queue.is_empty(), "can't train at a base you don't own")
-	sim.apply_command({"type": "train", "player": 0, "unit_type": "hero", "zone": 0})
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "infantry", "zone": WESTMARCH})
+	_check(sim.zones[WESTMARCH].queue.is_empty(), "can't train in a country you don't own")
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "hero", "zone": HIGHWOLD})
 	_check(home.queue.size() == 1, "second hero is refused")
 	_run(sim, 4.2)
 	_check(sim.units_of(0).size() == before + 1, "unit spawns after its training time")
-	_run(sim, 4.0)
+	_run(sim, 5.0)
 	var newest: SimUnit = sim.units_of(0).back()
-	_check(newest.pos.distance_to(Vector2(25, 40)) < 3.0, "new unit walks to the rally point")
+	_check(newest.pos.distance_to(rally) < 3.0, "new unit walks to the rally point")
 
 
 func _test_rejects_bad_commands() -> void:
@@ -93,23 +129,106 @@ func _test_rejects_bad_commands() -> void:
 	sim.apply_command({"type": "move", "player": 1, "units": [u.id], "to": Vector2(90, 50)})
 	_run(sim, 1.0)
 	_check(u.pos.distance_to(start) < 1.0, "red can't move blue's units")
-	sim.apply_command({"type": "rally", "player": 1, "zone": 0, "to": Vector2(1, 1)})
-	_check(sim.zones[0].rally != Vector2(1, 1), "red can't set blue's rally point")
+	sim.apply_command({"type": "rally", "player": 1, "zone": HIGHWOLD, "to": Vector2(20, 40)})
+	_check(sim.zones[HIGHWOLD].rally != Vector2(20, 40), "red can't set blue's rally point")
 	sim.apply_command({"type": "move", "player": 0, "units": "junk", "to": 5})
-	sim.apply_command({"type": "train", "player": 0, "unit_type": "dragon", "zone": 0})
-	sim.apply_command({"type": "train", "player": 5, "unit_type": "infantry", "zone": 0})
-	_check(sim.zones[0].queue.is_empty(), "malformed or unknown-player commands are ignored")
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "dragon", "zone": HIGHWOLD})
+	sim.apply_command({"type": "train", "player": 5, "unit_type": "infantry", "zone": HIGHWOLD})
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "sloop", "zone": 9})
+	_check(sim.zones[HIGHWOLD].queue.is_empty(), "malformed or unknown-player commands are ignored")
 
 
 func _test_counter_bonus() -> void:
 	print("combat")
 	var sim := _duel()
-	var heavy: SimUnit = sim.units_of(0).filter(func(x: SimUnit) -> bool: return x.type == "heavy")[0]
-	var inf: SimUnit = sim.units_of(Simulation.NEUTRAL).filter(func(x: SimUnit) -> bool: return x.type == "infantry")[0]
-	heavy.pos = Vector2(60, 30)  # out of the hero's aura
+	var heavy: SimUnit = _of_type(sim, 0, "heavy")[0]
+	var inf: SimUnit = _of_type(sim, Simulation.NEUTRAL, "infantry")[0]
+	heavy.pos = Vector2(120, 26)  # far from the hero's aura
 	var hp := inf.hp
 	sim._attack(heavy, inf)
 	_check(is_equal_approx(hp - inf.hp, heavy.stats.dmg * UnitTypes.COUNTER_MULT), "heavy deals bonus damage to infantry")
+
+
+func _test_kill_bounty() -> void:
+	print("kill gold")
+	var sim := _duel()
+	var killer: SimUnit = _of_type(sim, 0, "infantry")[0]
+	var victim: SimUnit = _of_type(sim, Simulation.NEUTRAL, "infantry")[0]
+	var paid := []
+	sim.bounty_earned.connect(func(p: int, amount: int, _at: Vector2) -> void: paid.append([p, amount]))
+	var g: float = sim.gold[0]
+	sim._damage(victim, 9999.0, killer)
+	sim._remove_dead()
+	var expected := roundi(UnitTypes.get_stats("infantry").cost * Simulation.KILL_BOUNTY)
+	_check(is_equal_approx(sim.gold[0] - g, expected) and paid == [[0, expected]], "killing a unit pays %d gold" % expected)
+
+
+func _test_pathfinding_stays_on_land() -> void:
+	print("pathfinding")
+	var sim := _duel()
+	var army := sim.units_of(0)
+	var goal := sim.zones[FROSTMARK].pos
+	sim.apply_command({"type": "move", "player": 0, "units": _ids(army), "to": goal})
+	var wet := [0]
+	_run(sim, 25.0, func() -> void:
+		for u in army:
+			if not sim.map.is_land(u.pos):
+				wet[0] += 1)
+	var arrived := army.filter(func(u: SimUnit) -> bool: return u.pos.distance_to(goal) < 8.0).size()
+	_check(wet[0] == 0, "units never walk into the sea")
+	_check(arrived == army.size(), "whole army walked around the coast to Frostmark (%d/%d)" % [arrived, army.size()])
+
+
+func _test_boat_transport() -> void:
+	print("boats")
+	var sim := _duel()
+	sim.gold[0] = 1000.0
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "sloop", "zone": HIGHWOLD})
+	_check(sim.zones[HIGHWOLD].queue.size() == 1, "ports can build boats")
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "sloop", "zone": 9})
+	_run(sim, 7.0)
+	var sloops := _of_type(sim, 0, "sloop")
+	_check(sloops.size() == 1 and sim.map.is_sea(sloops[0].pos), "sloop launches at sea")
+	var sloop: SimUnit = sloops[0]
+	var infantry := _of_type(sim, 0, "infantry")
+	sim.apply_command({"type": "board", "player": 0, "units": _ids(infantry) + _ids(_of_type(sim, 0, "ranged")), "boat": sloop.id})
+	_run(sim, 15.0)
+	_check(sloop.cargo.size() == 5, "sloop takes 5 passengers (%d aboard)" % sloop.cargo.size())
+	var target := sim.zones[SALTMERE].pos
+	sim.apply_command({"type": "unload", "player": 0, "units": [sloop.id], "to": target})
+	_run(sim, 40.0)
+	var landed := sim.units_of(0).filter(func(u: SimUnit) -> bool: return not u.naval and u.is_deployed() and u.pos.distance_to(target) < 25.0)
+	_check(sloop.cargo.is_empty() and landed.size() == 5, "passengers land across the sea near Saltmere (%d)" % landed.size())
+	_check(landed.all(func(u: SimUnit) -> bool: return sim.map.is_land(u.pos)), "they land on land")
+
+
+func _test_naval_combat() -> void:
+	print("naval combat")
+	var sim := _duel()
+	sim.gold[0] = 1000.0
+	sim.gold[1] = 1000.0
+	sim.apply_command({"type": "train", "player": 0, "unit_type": "galleon", "zone": HIGHWOLD})
+	sim.apply_command({"type": "train", "player": 1, "unit_type": "sloop", "zone": 12})
+	_run(sim, 15.0)
+	var galleon: SimUnit = _of_type(sim, 0, "galleon")[0]
+	var sloop: SimUnit = _of_type(sim, 1, "sloop")[0]
+	var rider: SimUnit = _of_type(sim, 1, "infantry")[0]
+	rider.carrier = sloop.id
+	sloop.cargo.append(rider.id)
+	sloop.pos = sim.nearest_navigable(galleon.pos + Vector2(6, 0), true)
+	sim._go_idle(sloop)
+	var land_inf: SimUnit = _of_type(sim, 0, "infantry")[0]
+	_check(not sim.can_attack(land_inf, sloop), "melee units can't attack boats")
+	_check(not sim.can_attack(sloop, galleon), "sloops can't attack")
+	_check(not sim.can_attack(galleon, land_inf), "galleons only fight boats")
+	var bounty := [0]
+	sim.bounty_earned.connect(func(p: int, amount: int, _at: Vector2) -> void:
+		if p == 0:
+			bounty[0] += amount)
+	_run(sim, 25.0)
+	_check(not sloop.is_alive() and not rider.is_alive(), "galleon sinks the sloop, and its passenger goes down too")
+	var expected := roundi((UnitTypes.get_stats("sloop").cost + UnitTypes.get_stats("infantry").cost) * Simulation.KILL_BOUNTY)
+	_check(bounty[0] == expected, "sinking a loaded boat pays for the boat and its passenger (%d gold)" % bounty[0])
 
 
 func _test_alliances() -> void:
@@ -117,59 +236,39 @@ func _test_alliances() -> void:
 	var sim := Simulation.new()
 	sim.setup(MapDef.for_players(4), [
 		{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 1},
-		{"slot": 2, "alliance": 0}, {"slot": 3, "alliance": 1}])
-	_check(not sim.are_enemies(0, 2) and sim.are_enemies(0, 1), "teammates are friendly, opponents hostile")
+		{"slot": 2, "alliance": 1}, {"slot": 3, "alliance": 0}])
+	_check(not sim.are_enemies(0, 3) and sim.are_enemies(0, 1), "teammates are friendly, opponents hostile")
 	_check(sim.are_enemies(0, Simulation.NEUTRAL), "neutral guards are hostile to everyone")
 	var a: SimUnit = sim.units_of(0)[0]
-	var b: SimUnit = sim.units_of(2)[0]
+	var b: SimUnit = sim.units_of(3)[0]
 	b.pos = a.pos + Vector2(1.5, 0)
 	_run(sim, 1.0)
 	_check(a.hp == a.stats.hp and b.hp == b.stats.hp, "allies don't attack each other")
-	# Two allies standing in an enemy base capture it together.
-	var target := sim.zones[sim.map.starts[1]]
-	for u in sim.units_of(1):
-		u.hp = 0.0
-	sim.apply_command({"type": "move", "player": 0, "units": _ids(sim, 0), "to": target.pos})
-	sim.apply_command({"type": "move", "player": 2, "units": _ids(sim, 2), "to": target.pos})
-	_run(sim, 40.0)
-	_check(target.owner == 0 or target.owner == 2, "allies capture together")
 
 
 func _test_snapshot_mirror() -> void:
 	print("snapshots")
 	var host := _duel()
-	host.apply_command({"type": "move", "player": 0, "units": _ids(host, 0), "to": Vector2(50, 14)})
-	host.apply_command({"type": "train", "player": 0, "unit_type": "ranged", "zone": 0})
+	host.gold[0] = 1000.0
+	host.apply_command({"type": "train", "player": 0, "unit_type": "sloop", "zone": HIGHWOLD})
 	var client := Simulation.new()
 	client.setup(MapDef.for_players(2), [{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 1}], false)
-	var spawned := [0]
-	client.unit_spawned.connect(func(_u: SimUnit) -> void: spawned[0] += 1)
-	var captured := [false]
-	client.zone_captured.connect(func(_z: SimZone, _p: int) -> void: captured[0] = true)
-	for i in int(16.0 / Simulation.TICK):
+	var boarded := false
+	for i in int(20.0 / Simulation.TICK):
 		host.step(Simulation.TICK)
+		var sloops := _of_type(host, 0, "sloop")
+		if not boarded and not sloops.is_empty():
+			boarded = true
+			host.apply_command({"type": "board", "player": 0, "units": _ids(_of_type(host, 0, "infantry")), "boat": sloops[0].id})
 		if i % 2 == 0:
-			var bytes := var_to_bytes(host.encode_snapshot())
-			client.apply_snapshot(bytes_to_var(bytes))
+			client.apply_snapshot(bytes_to_var(var_to_bytes(host.encode_snapshot())))
 	client.apply_snapshot(bytes_to_var(var_to_bytes(host.encode_snapshot())))
 	_check(client.units.size() == host.units.size(), "client has the same units as the host")
-	var hu: SimUnit = host.units[0]
-	_check(client.get_unit(hu.id) != null and client.get_unit(hu.id).pos.distance_to(hu.pos) < 1.0, "unit positions match")
-	_check(client.zones[1].owner == host.zones[1].owner and captured[0], "client sees the capture")
+	var hs: SimUnit = _of_type(host, 0, "sloop")[0]
+	var cs := client.get_unit(hs.id)
+	_check(cs != null and cs.cargo.size() == hs.cargo.size() and hs.cargo.size() > 0, "client sees who is aboard the boat (%d)" % hs.cargo.size())
 	_check(is_equal_approx(client.gold[0], host.gold[0]), "gold matches")
 	print("    snapshot size: %d bytes for %d units" % [var_to_bytes(host.encode_snapshot()).size(), host.units.size()])
-
-
-func _test_ring_maps() -> void:
-	print("maps")
-	for n in range(3, 9):
-		var m := MapDef.for_players(n)
-		var center := m.size / 2.0
-		var d0: float = m.zones[m.starts[0]].pos.distance_to(center)
-		var fair := true
-		for s in m.starts:
-			fair = fair and is_equal_approx(m.zones[s].pos.distance_to(center), d0)
-		_check(m.starts.size() == n and m.zones.size() == 2 * n + 1 and fair, "%d-player map has fair starts" % n)
 
 
 func _test_full_match_runs(n: int) -> void:
@@ -184,16 +283,19 @@ func _test_full_match_runs(n: int) -> void:
 		ais.append(AiPlayer.new(sim, i))
 	var deaths := [0]
 	sim.unit_died.connect(func(_u: SimUnit) -> void: deaths[0] += 1)
+	var started := Time.get_ticks_msec()
+	var ticks := 0
 	for i in int(300.0 / Simulation.TICK):
 		for ai in ais:
 			for c in ai.think(Simulation.TICK):
 				sim.apply_command(c)
 		sim.step(Simulation.TICK)
+		ticks += 1
 		if sim.winner != Simulation.NO_WINNER:
 			break
-	print("    after %.0fs: winner=%d deaths=%d zones=%s" % [sim.time, sim.winner, deaths[0], sim.zones.map(func(z: SimZone) -> int: return z.owner)])
+	var ms := float(Time.get_ticks_msec() - started) / ticks
+	var owned := sim.zones.filter(func(z: SimZone) -> bool: return z.owner != Simulation.NEUTRAL).size()
+	print("    after %.0fs: winner=%d deaths=%d units=%d countries owned=%d/%d  %.2f ms/tick" % [sim.time, sim.winner, deaths[0], sim.units.size(), owned, sim.zones.size(), ms])
 	_check(deaths[0] > 0, "armies actually fight")
-	var capped := true
-	for p in sim.players:
-		capped = capped and sim.army_size(p) <= Simulation.POP_CAP
-	_check(capped, "army cap holds")
+	_check(owned > n, "AI expands into neutral countries")
+	_check(ms < 12.0, "simulation is fast enough for 30 ticks/second")

@@ -1,10 +1,12 @@
 class_name UnitView
 extends Node3D
 ## Draws one SimUnit. Positions are interpolated between simulation ticks so movement
-## looks smooth at any frame rate (and later, between network snapshots).
+## looks smooth at any frame rate (and between network snapshots on clients).
+## Boats float on the water; units riding in a boat are hidden.
 
 var unit_id: int
 var type: String
+var naval := false
 var body := Node3D.new()
 var weapon := Node3D.new()
 var sel_ring: MeshInstance3D
@@ -17,14 +19,16 @@ var _phase := 0.0
 func setup(u: SimUnit) -> void:
 	unit_id = u.id
 	type = u.type
+	naval = u.naval
 	name = "Unit%d" % u.id
 	add_child(body)
 	UnitModels.build(body, weapon, u.type, u.owner)
 	body.add_child(weapon)
-	_base_scale = u.radius / 0.9 * (0.85 if u.type == "heavy" else 1.0)
+	_base_scale = 1.0 if naval else u.radius / 0.9 * (0.85 if u.type == "heavy" else 1.0)
 	body.scale = Vector3.ONE * _base_scale
 	body.rotation.y = PI / 2.0 - u.facing
-	sel_ring = Palette.part(self, Palette.ring(u.radius + 0.25, u.radius + 0.45), Palette.flat(Palette.SELECT, 0.9), Vector3(0, 0.08, 0), Vector3.ZERO, false)
+	var ring_y := WorldBuilder.WATER_Y + 0.1 if naval else 0.08
+	sel_ring = Palette.part(self, Palette.ring(u.radius + 0.25, u.radius + 0.45), Palette.flat(Palette.SELECT, 0.9), Vector3(0, ring_y, 0), Vector3.ZERO, false)
 	sel_ring.scale = Vector3(1, 0.3, 1)
 	sel_ring.visible = false
 	if u.type == "hero":
@@ -45,19 +49,27 @@ func end_tick(u: SimUnit) -> void:
 
 
 func render(u: SimUnit, alpha: float, t: float, selected: bool) -> void:
+	visible = u.is_deployed()
+	if not visible:
+		return
 	var p := _prev.lerp(_cur, alpha)
-	var bob := absf(sin(t * 11.0 + _phase)) * 0.14 if u.moving else 0.0
-	position = Vector3(p.x, bob, p.y)
-	body.rotation.y = lerp_angle(body.rotation.y, PI / 2.0 - u.facing, 0.35)
+	var y := 0.0
+	if naval:
+		y = WorldBuilder.WATER_Y - 0.15 + sin(t * 1.6 + _phase) * 0.08
+		body.rotation.z = sin(t * 1.3 + _phase) * 0.04
+	elif u.moving:
+		y = absf(sin(t * 11.0 + _phase)) * 0.14
+	position = Vector3(p.x, y, p.y)
+	body.rotation.y = lerp_angle(body.rotation.y, PI / 2.0 - u.facing, 0.15 if naval else 0.35)
 	if u.type == "ranged":
 		weapon.position.z = 0.3 - u.swing * 0.6
-	else:
+	elif not naval:
 		var sway := sin(t * 11.0 + _phase) * 0.15 if u.moving else 0.0
 		weapon.rotation.x = -u.swing * 5.0 + sway
-	body.scale = Vector3.ONE * _base_scale * (1.0 + u.flash * 0.8)
+	body.scale = Vector3.ONE * _base_scale * (1.0 + u.flash * (0.3 if naval else 0.8))
 	sel_ring.visible = selected
 
 
-## Point above the unit's head, used for health bars.
+## Point above the unit, used for health bars and cargo counts.
 func head_position() -> Vector3:
-	return global_position + Vector3(0, 2.6 * _base_scale + 0.4, 0)
+	return global_position + Vector3(0, 5.0 if naval else 2.6 * _base_scale + 0.4, 0)

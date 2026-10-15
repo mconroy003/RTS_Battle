@@ -24,6 +24,8 @@ var groups := {}  # key code -> [unit ids]
 var training_base_id := 0
 var base_focused := false
 var attack_move_armed := false
+## Floating "+gold" numbers from kills: [{"pos": Vector2, "text": String, "t": float}]
+var floating_text: Array[Dictionary] = []
 
 var _pending: Array[Dictionary] = []
 var _accum := 0.0
@@ -64,13 +66,15 @@ func _ready() -> void:
 	sim.unit_died.connect(_on_unit_died)
 	sim.zone_captured.connect(_on_zone_captured)
 	sim.zone_under_attack.connect(_on_zone_under_attack)
+	sim.bounty_earned.connect(_on_bounty)
 	sim.game_over.connect(_on_game_over)
 	sim.setup(map, Net.sim_roster(), not is_client)
 	_update_ais()
+	var tints := WorldBuilder.country_tint_meshes(map)
 	for z in sim.zones:
 		var zv := ZoneView.new()
 		_match_root.add_child(zv)
-		zv.setup(z)
+		zv.setup(z, tints[z.id])
 		zone_views.append(zv)
 
 	var home := sim.zones[map.starts[Net.seats().find(local_player)]]
@@ -97,6 +101,10 @@ func _process(delta: float) -> void:
 			_accum = 0.0
 		_since_update = _accum
 	_render(clampf(_since_update / _update_interval, 0.0, 1.0))
+	for i in range(floating_text.size() - 1, -1, -1):
+		floating_text[i].t += delta
+		if floating_text[i].t > 1.6:
+			floating_text.remove_at(i)
 
 
 func _tick() -> void:
@@ -172,7 +180,7 @@ func select_units(ids: Array, additive: bool) -> void:
 		selected.clear()
 	for id in ids:
 		var u := sim.get_unit(id)
-		if u != null and u.owner == local_player:
+		if u != null and u.owner == local_player and u.is_deployed():
 			selected[id] = true
 	if not selected.is_empty():
 		base_focused = false
@@ -262,6 +270,11 @@ func _on_zone_under_attack(z: SimZone, _attacker: int) -> void:
 		toast("%s is under attack" % z.name)
 
 
+func _on_bounty(player: int, amount: int, at: Vector2) -> void:
+	if player == local_player:
+		floating_text.append({"pos": at, "text": "+%d" % amount, "t": 0.0})
+
+
 func _on_game_over(winning_alliance: int) -> void:
 	hud.show_end(winning_alliance == sim.alliance_of(local_player), Net.mode == Net.Mode.OFFLINE)
 
@@ -280,12 +293,15 @@ func _render_arrows() -> void:
 		var arrow: Node3D = _arrows.get(s.id)
 		if arrow == null:
 			arrow = Node3D.new()
-			Palette.part(arrow, Palette.box(0.06, 0.06, 1.0), Palette.mat(Color("f3ead2")), Vector3.ZERO)
+			if s.cannon:
+				Palette.part(arrow, Palette.sphere(0.3, 6), Palette.mat(Color("2a2f34")), Vector3.ZERO)
+			else:
+				Palette.part(arrow, Palette.box(0.06, 0.06, 1.0), Palette.mat(Color("f3ead2")), Vector3.ZERO)
 			_match_root.add_child(arrow)
 			_arrows[s.id] = arrow
 		var p: float = minf(1.0, s.t / s.dur)
-		var here := _arc_point(s.from, s.last, p)
-		var ahead := _arc_point(s.from, s.last, minf(1.0, p + 0.05))
+		var here := _arc_point(s.from, s.last, p, s.cannon)
+		var ahead := _arc_point(s.from, s.last, minf(1.0, p + 0.05), s.cannon)
 		arrow.position = here
 		if here.distance_to(ahead) > 0.01:
 			arrow.look_at(ahead, Vector3.UP)
@@ -295,9 +311,10 @@ func _render_arrows() -> void:
 			_arrows.erase(id)
 
 
-func _arc_point(from: Vector2, to: Vector2, p: float) -> Vector3:
+func _arc_point(from: Vector2, to: Vector2, p: float, cannon := false) -> Vector3:
 	var flat := from.lerp(to, p)
-	return Vector3(flat.x, 1.2 + sin(PI * p) * 1.6, flat.y)
+	var base := 0.4 if cannon else 1.2
+	return Vector3(flat.x, base + sin(PI * p) * (2.5 if cannon else 1.6), flat.y)
 
 
 func _build_rally_marker() -> void:

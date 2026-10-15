@@ -62,7 +62,7 @@ func _net_step(game: Game) -> void:
 	if _mode == "client" and not _sent and _game_time > 2.0 and not game.sim.units_of(game.local_player).is_empty():
 		_sent = true
 		var ids := game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
-		game.issue({"type": "move", "units": ids, "to": Vector2(70, 22)})
+		game.issue({"type": "move", "units": ids, "to": Vector2(190, 74)})
 		print("[client] sent move for %d units" % ids.size())
 	if _game_time > 12.0:
 		var army := game.sim.units_of(1)
@@ -77,14 +77,19 @@ func _net_step(game: Game) -> void:
 func _screenshot_step(game: Game) -> void:
 	var mine := func() -> Array: return game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
 	if _frames == 20:
-		game.select_units(mine.call(), false)
 		var home := game.training_base()
-		game.issue({"type": "move", "units": game.selected.keys(), "to": home.pos.lerp(game.sim.map_size / 2.0, 0.3)})
+		if home.has_port:
+			game.sim._add_unit(game.local_player, "galleon", home.port_pos)
+			game.sim._add_unit(game.local_player, "sloop", game.sim.nearest_navigable(home.port_pos + Vector2(6, 2), true))
+		game.select_units(mine.call(), false)
+		game.issue({"type": "move", "units": game.selected.keys(), "to": home.pos.lerp(game.sim.map_size / 2.0, 0.15)})
 	if _frames == 150:
 		game.focus_base(game.training_base().id)
 		game.request_train("infantry")
 		game.request_train("ranged")
 		game.select_units(mine.call(), false)
+	if _frames == 190 and _args.size() > 3 and _args[3] == "overview":
+		game.camera.look_at_point(game.sim.map_size / 2.0 + Vector2(0, 8), RtsCamera.MAX_DISTANCE)
 	if _frames == 200:
 		var path := _args[1] if _args.size() > 1 else "user://screenshot.png"
 		get_viewport().get_texture().get_image().save_png(path)

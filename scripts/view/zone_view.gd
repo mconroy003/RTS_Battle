@@ -1,6 +1,7 @@
 class_name ZoneView
 extends Node3D
-## Draws a territory: tinted circle, stone spawner base, flag, and capture-progress ring.
+## Draws a country: owner tint over its land, capital circle, stone spawner base, flag,
+## and capture-progress ring.
 
 var zone_id: int
 var _disc_mat: StandardMaterial3D
@@ -12,13 +13,22 @@ var _progress_mat: StandardMaterial3D
 var _select_hex: MeshInstance3D
 var _last_progress := -1.0
 var _radius := 7.0
+var _tint_mat: StandardMaterial3D
 
 
-func setup(z: SimZone) -> void:
+func setup(z: SimZone, tint_mesh: Mesh) -> void:
 	zone_id = z.id
 	name = "Zone%d" % z.id
 	_radius = z.radius
 	position = Vector3(z.pos.x, 0, z.pos.y)
+	_tint_mat = Palette.flat(Palette.NEUTRAL, 0.0)
+	var tint := MeshInstance3D.new()
+	tint.mesh = tint_mesh
+	tint.material_override = _tint_mat
+	tint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tint.top_level = true
+	add_child(tint)
+	tint.global_position = Vector3.ZERO
 	_disc_mat = Palette.flat(Palette.NEUTRAL, 0.2)
 	var disc := Palette.part(self, Palette.cylinder(z.radius, z.radius, 0.04, 48), _disc_mat, Vector3(0, 0.03, 0), Vector3.ZERO, false)
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -48,6 +58,7 @@ func render(z: SimZone, t: float, is_training_base: bool, focused: bool) -> void
 	_disc_mat.albedo_color = Color(color, 0.2)
 	_border_mat.albedo_color = Color(color, 0.85)
 	_flag_mat.albedo_color = color
+	_tint_mat.albedo_color = Color(color, 0.11 if z.owner >= 0 else 0.0)
 	_flag_pivot.rotation.y = sin(t * 2.5 + zone_id) * 0.25
 	_select_hex.visible = is_training_base
 	_select_hex.material_override.albedo_color = Color(Palette.GOLD, 0.95 if focused else 0.45)

@@ -1,14 +1,17 @@
 class_name AiPlayer
 extends RefCounted
 ## A basic computer opponent for one player seat. It trains a mixed army at its front
-## base, defends bases being captured, and sends attack waves at the nearest territory
-## its alliance doesn't hold. It only issues the same commands a human player can.
+## country, defends countries being captured, and sends attack waves at the most
+## worthwhile country its alliance doesn't hold: valuable, close, and not too heavily
+## defended for the wave it has. It only travels by land for now (no boats).
+## It only issues the same commands a human player can.
 
 var sim: Simulation
 var player: int
 var _think_timer := 2.0
-var _wave_timer := 25.0
+var _wave_timer := 20.0
 var _rng := RandomNumberGenerator.new()
+var _reachable := {}  # zone id -> bool, cached land reachability from our home
 
 
 func _init(p_sim: Simulation, p_player: int) -> void:
@@ -49,18 +52,18 @@ func think(dt: float) -> Array[Dictionary]:
 	if _wave_timer <= 0.0:
 		_wave_timer = 4.0
 		var wave := _wave_units(mine)
-		var target := _nearest_target(wave)
-		if wave.size() >= 5 and target != null:
+		var target := _pick_target(wave)
+		if target != null:
 			cmds.append({"type": "amove", "player": player, "units": wave.map(func(u: SimUnit) -> int: return u.id), "to": target.pos})
 			_wave_timer = 16.0
 	return cmds
 
 
 func _is_idle(u: SimUnit) -> bool:
-	return u.order.kind == "idle" and u.target_id == 0
+	return u.order.kind == "idle" and u.target_id == 0 and not u.naval and u.is_deployed()
 
 
-## Idle units, minus two guards left at each owned zone.
+## Idle land units, minus two guards left at each owned country.
 func _wave_units(mine: Array[SimUnit]) -> Array[SimUnit]:
 	var idle: Array[SimUnit] = []
 	for u in mine:
@@ -79,18 +82,36 @@ func _wave_units(mine: Array[SimUnit]) -> Array[SimUnit]:
 	return wave
 
 
-## Nearest territory not held by this player's alliance.
-func _nearest_target(group: Array[SimUnit]) -> SimZone:
-	if group.is_empty():
+## Best country to attack with this wave, or null if nothing is worth it yet.
+func _pick_target(wave: Array[SimUnit]) -> SimZone:
+	if wave.size() < 5:
 		return null
 	var center := Vector2.ZERO
-	for u in group:
+	for u in wave:
 		center += u.pos
-	center /= group.size()
+	center /= wave.size()
 	var mine := sim.alliance_of(player)
 	var best: SimZone = null
+	var best_score := -INF
 	for z in sim.zones:
-		var held_by_us := z.owner != Simulation.NEUTRAL and sim.alliance_of(z.owner) == mine
-		if not held_by_us and (best == null or z.pos.distance_to(center) < best.pos.distance_to(center)):
+		if z.owner != Simulation.NEUTRAL and sim.alliance_of(z.owner) == mine:
+			continue
+		if not _can_walk_to(z, center):
+			continue
+		var defenders := 0
+		for u in sim.units:
+			if u.pos.distance_to(z.pos) < z.radius + 8.0 and sim.are_enemies(player, u.owner) and not u.naval:
+				defenders += 1
+		if defenders * 1.3 + 2 > wave.size():
+			continue  # too strong for us right now
+		var score := z.value * 10.0 - center.distance_to(z.pos) * 0.15 - defenders * 2.0
+		if score > best_score:
+			best_score = score
 			best = z
 	return best
+
+
+func _can_walk_to(z: SimZone, from: Vector2) -> bool:
+	if not _reachable.has(z.id):
+		_reachable[z.id] = sim.land_route_exists(from, z.pos)
+	return _reachable[z.id]
