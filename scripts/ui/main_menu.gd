@@ -183,7 +183,7 @@ func _refresh_lobby() -> void:
 		remove.visible = host and slot != Net.my_slot
 		row.add_child(remove)
 	_add_ai_btn.visible = host
-	_add_ai_btn.disabled = Net.roster.size() >= MapDef.MAX_PLAYERS
+	_add_ai_btn.disabled = Net.roster.size() >= MapDef.max_players()
 	_start_btn.visible = host
 	var teams := {}
 	for slot in Net.roster:

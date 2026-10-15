@@ -1,3 +1,4 @@
+@tool
 class_name UnitModels
 extends RefCounted
 ## Placeholder low-poly models built from primitives. Models face +Z.

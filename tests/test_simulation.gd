@@ -13,6 +13,7 @@ const SALTMERE := 6
 
 func _init() -> void:
 	_test_world_map()
+	_test_map_editing()
 	_test_neutral_guards_and_capture()
 	_test_training_and_rally()
 	_test_rejects_bad_commands()
@@ -76,6 +77,24 @@ func _test_world_map() -> void:
 	var sim := _duel()
 	_check(sim.land_route_exists(sim.zones[HIGHWOLD].pos, sim.zones[12].pos), "Westmark to Eastmark is walkable via the land bridges")
 	_check(not sim.land_route_exists(sim.zones[HIGHWOLD].pos, sim.zones[13].pos), "islands need boats")
+
+
+func _test_map_editing() -> void:
+	print("map editing")
+	var layout := (load(MapDef.LAYOUT_PATH) as PackedScene).instantiate()
+	var base := MapDef.from_layout(layout)
+	_check(base.validate().is_empty(), "the shipped map has no warnings %s" % [base.validate()])
+	var highwold: Node3D = layout.get_node("Westmark/Highwold")
+	highwold.position = Vector3(3, 0, 3)  # out at sea
+	var island: Node3D = layout.get_node("Isle of Gulls/Land1")
+	island.scale = Vector3(16, 1, 9)  # bigger island
+	var edited := MapDef.from_layout(layout)
+	var warnings := " ".join(edited.validate())
+	_check(warnings.contains("Highwold's capital is in the sea"), "moving a capital into the sea is reported")
+	var gulls := edited.zones.map(func(z: Dictionary) -> String: return z.name).find("Isle of Gulls")
+	var cells := func(m: MapDef, id: int) -> int: return Array(m.country).count(id)
+	_check(cells.call(edited, gulls) > cells.call(base, gulls), "scaling a land blob grows the island")
+	layout.free()
 
 
 func _test_neutral_guards_and_capture() -> void:

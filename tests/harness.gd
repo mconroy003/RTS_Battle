@@ -23,6 +23,8 @@ func _ready() -> void:
 		print("[%s] TIMEOUT roster=%s" % [_mode, Net.roster])
 		get_tree().quit(1))
 	match _mode:
+		"mappreview":
+			_map_preview.call_deferred()
 		"host":
 			Net.host(PORT, "Host")
 		"client":
@@ -40,6 +42,26 @@ func _detach() -> void:
 	reparent(tree.root)
 	tree.root.add_child(placeholder)
 	tree.current_scene = placeholder
+
+
+## Show what the editor preview of maps/world.tscn looks like, from above, and save it.
+func _map_preview() -> void:
+	var layout: MapLayout = (load(MapDef.LAYOUT_PATH) as PackedScene).instantiate()
+	get_tree().root.add_child(layout)
+	layout.rebuild()
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-60, -30, 0)
+	get_tree().root.add_child(light)
+	var cam := Camera3D.new()
+	get_tree().root.add_child(cam)
+	cam.position = Vector3(120, 210, 150)
+	cam.look_at(Vector3(120, 0, 72))
+	cam.make_current()
+	for i in 5:
+		await get_tree().process_frame
+	get_viewport().get_texture().get_image().save_png(_args[1])
+	print("saved ", _args[1])
+	get_tree().quit(0)
 
 
 func _process(delta: float) -> void:

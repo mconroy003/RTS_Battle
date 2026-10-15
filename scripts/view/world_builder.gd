@@ -1,3 +1,4 @@
+@tool
 class_name WorldBuilder
 extends RefCounted
 ## Builds the static scenery from a MapDef: lighting, land and sea floor, the water surface,
@@ -14,11 +15,17 @@ const BORDER_WIDTH := 0.35
 
 static func build(root: Node3D, map: MapDef) -> void:
 	_environment(root)
+	build_terrain(root, map, true)
+
+
+## Everything except lighting (the editor preview uses the editor's own lights).
+static func build_terrain(root: Node3D, map: MapDef, scenery: bool) -> void:
 	_ground(root, map)
 	_water(root, map)
 	_borders(root, map)
 	_docks(root, map)
-	_decor(root, map)
+	if scenery:
+		_decor(root, map)
 
 
 static func _environment(root: Node3D) -> void:
@@ -199,7 +206,7 @@ static func _quad(st: SurfaceTool, a: Vector2, b: Vector2) -> void:
 static func _docks(root: Node3D, map: MapDef) -> void:
 	var wood := Palette.mat(UnitModels.WOOD)
 	for z in map.zones:
-		if not z.port:
+		if not z.port or not z.port_ok:
 			continue
 		var sea: Vector2 = z.port_pos
 		var shore := map.nearest(sea, true)

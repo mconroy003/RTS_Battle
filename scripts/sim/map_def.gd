@@ -1,15 +1,18 @@
+@tool
 class_name MapDef
 extends RefCounted
-## The world map: continents and islands, the countries on them, ports, and a land/sea grid
-## used for pathfinding and drawing. One hand-made world for 2-8 players, Risk-style:
-## everyone starts with one home country and every other country starts neutral and
-## guarded. Countries nearer the centre pay more and are guarded harder.
+## A map ready to play on: countries (capital, value, port), start countries, neutral
+## garrisons, and a land/sea grid used for pathfinding and drawing.
 ##
-## Land route: Westmark - Northreach - The Heartland - Southlands - Eastmark (narrow
-## land bridges). The islands, and every shortcut across the sea, need boats.
+## The layout itself is authored as a scene (res://maps/world.tscn, edited in Godot's 3D
+## view): continents made of LandBlob ovals and LandBridge strips, with Country capitals.
+## from_layout() turns that scene into a MapDef. A country's land is the part of its
+## continent closest to its capital.
 
+const LAYOUT_PATH := "res://maps/world.tscn"
 const MAX_PLAYERS := 8
 const CELL := 1.0  # grid resolution in world units
+const PORT_SEARCH := 30  # how far from its capital a port's launch point may be
 
 ## Income per second and neutral defenders, by country tier.
 const TIERS := {
@@ -18,51 +21,13 @@ const TIERS := {
 	3: {"value": 4.0, "guards": ["heavy", "heavy", "infantry", "infantry", "infantry", "infantry", "ranged", "ranged", "ranged"]},
 }
 
-const CONTINENT_NAMES := ["Westmark", "Northreach", "Southlands", "The Heartland", "Eastmark", "Isle of Gulls", "Isle of Embers"]
-
-## Land shapes: [continent, center, radii] ellipses with wobbly coasts.
-const BLOBS := [
-	[0, Vector2(38, 44), Vector2(26, 29)], [0, Vector2(34, 104), Vector2(24, 29)], [0, Vector2(50, 74), Vector2(17, 19)],
-	[1, Vector2(122, 30), Vector2(36, 19)], [1, Vector2(96, 35), Vector2(15, 13)], [1, Vector2(150, 32), Vector2(15, 13)],
-	[2, Vector2(122, 120), Vector2(36, 19)], [2, Vector2(96, 116), Vector2(15, 13)], [2, Vector2(150, 115), Vector2(15, 13)],
-	[3, Vector2(120, 75), Vector2(21, 13)],
-	[4, Vector2(202, 44), Vector2(26, 29)], [4, Vector2(206, 104), Vector2(24, 29)], [4, Vector2(190, 74), Vector2(17, 19)],
-	[5, Vector2(70, 141), Vector2(11, 6)],
-	[6, Vector2(170, 9), Vector2(11, 6)],
-]
-## Land bridges: [continent, from, to, width]
-const BRIDGES := [
-	[1, Vector2(60, 38), Vector2(84, 35), 7.0],
-	[3, Vector2(120, 46), Vector2(120, 64), 7.0],
-	[3, Vector2(120, 86), Vector2(120, 104), 7.0],
-	[2, Vector2(162, 114), Vector2(186, 108), 7.0],
-]
-## [name, continent, capital, tier, has port]
-const COUNTRIES := [
-	["Highwold", 0, Vector2(30, 32), 1, true],
-	["Westmarch", 0, Vector2(52, 74), 1, true],
-	["Fenmoor", 0, Vector2(30, 112), 1, true],
-	["Frostmark", 1, Vector2(98, 30), 1, true],
-	["Crownpass", 1, Vector2(122, 26), 2, false],
-	["Pinegate", 1, Vector2(150, 30), 1, true],
-	["Saltmere", 2, Vector2(96, 120), 1, true],
-	["Ashford", 2, Vector2(122, 125), 2, false],
-	["Sunreach", 2, Vector2(150, 118), 1, true],
-	["The Crown", 3, Vector2(120, 75), 3, false],
-	["Ironcoast", 4, Vector2(210, 32), 1, true],
-	["Eastmarch", 4, Vector2(188, 74), 1, true],
-	["Duskfall", 4, Vector2(210, 114), 1, true],
-	["Isle of Gulls", 5, Vector2(70, 141), 2, true],
-	["Isle of Embers", 6, Vector2(170, 9), 2, true],
-]
-## Start countries, ordered so that the first N are spread out for N players.
-const START_ORDER := [0, 12, 10, 2, 3, 8, 5, 6]
-
 var size := Vector2(240, 150)
-## [{"name", "pos" (capital), "radius", "value", "continent", "tier", "port": bool, "port_pos": Vector2}]
+## [{"name", "continent", "pos" (capital), "radius", "value", "tier", "port": bool,
+##   "port_pos": Vector2, "port_ok": bool}]
 var zones: Array[Dictionary] = []
-## Start country for each seat.
+## Start countries for this game, one per seat, and every start the map offers (in seat order).
 var starts: Array[int] = []
+var all_starts: Array[int] = []
 ## Neutral defenders: [[zone index, [unit types]]]
 var guards: Array = []
 var cols := 0
@@ -72,27 +37,114 @@ var land := PackedByteArray()
 ## Per cell: country index, or -1 for sea.
 var country := PackedInt32Array()
 
-static var _grid_cache: Array = []  # [cols, rows, land, country, port positions]
+## Land shapes in map space: [continent, inverse transform] (unit circle / unit square).
+var _blobs: Array = []
+var _bridges: Array = []
+static var _template: MapDef
 
 
+## The standard world, set up for `count` players (seats get the first N start countries).
 static func for_players(count: int) -> MapDef:
+	if _template == null:
+		_template = load_layout(LAYOUT_PATH)
+	var t := _template
 	var m := MapDef.new()
-	var n := clampi(count, 2, MAX_PLAYERS)
-	m._build_grid()
-	for i in COUNTRIES.size():
-		var c: Array = COUNTRIES[i]
-		var tier: int = c[3]
-		m.zones.append({
-			"name": c[0], "continent": c[1], "pos": c[2], "tier": tier,
-			"radius": 7.0 if tier == 3 else 6.0, "value": TIERS[tier].value,
-			"port": c[4], "port_pos": _grid_cache[4].get(i, Vector2.ZERO),
-		})
-	for seat in n:
-		m.starts.append(START_ORDER[seat])
+	m.size = t.size
+	m.cols = t.cols
+	m.rows = t.rows
+	m.land = t.land
+	m.country = t.country
+	m.zones = t.zones.duplicate(true)
+	m.all_starts = t.all_starts.duplicate()
+	var n := clampi(count, 2, maxi(2, t.all_starts.size()))
+	for seat in mini(n, t.all_starts.size()):
+		m.starts.append(t.all_starts[seat])
 	for i in m.zones.size():
 		if not m.starts.has(i):
 			m.guards.append([i, TIERS[m.zones[i].tier].guards])
 	return m
+
+
+## Most players the standard world supports.
+static func max_players() -> int:
+	if _template == null:
+		_template = load_layout(LAYOUT_PATH)
+	return mini(MAX_PLAYERS, _template.all_starts.size())
+
+
+static func load_layout(path: String) -> MapDef:
+	var layout := (load(path) as PackedScene).instantiate()
+	var m := from_layout(layout)
+	layout.free()
+	return m
+
+
+## Read a MapLayout scene (it doesn't need to be in the scene tree).
+static func from_layout(layout: Node) -> MapDef:
+	var m := MapDef.new()
+	m.size = layout.map_size
+	var starts_by_slot := {}
+	var cont := 0
+	for c in layout.get_children():
+		if not (c is Continent):
+			continue
+		for piece in c.get_children():
+			var xf := _relative_transform(piece, layout)
+			if piece is LandBlob:
+				m._blobs.append([cont, xf.affine_inverse()])
+			elif piece is LandBridge:
+				m._bridges.append([cont, xf.affine_inverse()])
+			elif piece is Country:
+				var tier: int = clampi(piece.tier, 1, 3)
+				if piece.start_slot >= 0:
+					starts_by_slot[piece.start_slot] = starts_by_slot.get(piece.start_slot, []) + [m.zones.size()]
+				m.zones.append({
+					"name": str(piece.name), "continent": cont, "pos": Vector2(xf.origin.x, xf.origin.z),
+					"tier": tier, "radius": 7.0 if tier == 3 else 6.0, "value": TIERS[tier].value,
+					"port": piece.has_port, "port_pos": Vector2.ZERO, "port_ok": false, "slot": piece.start_slot,
+				})
+		cont += 1
+	var slots := starts_by_slot.keys()
+	slots.sort()
+	for s in slots:
+		m.all_starts.append_array(starts_by_slot[s])
+	m._generate()
+	return m
+
+
+static func _relative_transform(node: Node, root: Node) -> Transform3D:
+	var t := Transform3D.IDENTITY
+	var n := node
+	while n != null and n != root:
+		if n is Node3D:
+			t = (n as Node3D).transform * t
+		n = n.get_parent()
+	return t
+
+
+## Problems a map maker should fix, in plain words.
+func validate() -> PackedStringArray:
+	var out := PackedStringArray()
+	if all_starts.size() < 2:
+		out.append("The map needs at least 2 starting countries (set Start Slot on Country nodes).")
+	var seen := {}
+	for z in zones:
+		if z.slot >= 0:
+			if seen.has(z.slot):
+				out.append("%s and %s both use start slot %d." % [seen[z.slot], z.name, z.slot])
+			seen[z.slot] = z.name
+	for i in zones.size():
+		var z: Dictionary = zones[i]
+		if not is_land(z.pos):
+			out.append("%s's capital is in the sea. Move it onto land." % z.name)
+		elif country_at(z.pos) != i:
+			out.append("%s's capital isn't inside its own country. Is it under the right continent?" % z.name)
+		if z.port and not z.port_ok:
+			out.append("%s has a port but no open water within %d units of its capital." % [z.name, PORT_SEARCH])
+		for j in range(i + 1, zones.size()):
+			if z.pos.distance_to(zones[j].pos) < z.radius + zones[j].radius:
+				out.append("%s and %s are so close their capture circles overlap." % [z.name, zones[j].name])
+	return out
 
 
 # ---------------------------------------------------------------- terrain queries
@@ -149,16 +201,7 @@ func _idx(c: Vector2i) -> int:
 
 # ---------------------------------------------------------------- grid generation
 
-func _build_grid() -> void:
-	if _grid_cache.is_empty():
-		_grid_cache = _generate()
-	cols = _grid_cache[0]
-	rows = _grid_cache[1]
-	land = _grid_cache[2]
-	country = _grid_cache[3]
-
-
-func _generate() -> Array:
+func _generate() -> void:
 	cols = int(size.x / CELL)
 	rows = int(size.y / CELL)
 	land.resize(cols * rows)
@@ -170,11 +213,11 @@ func _generate() -> Array:
 			var i := y * cols + x
 			land[i] = 1 if cont >= 0 else 0
 			country[i] = _nearest_capital(p, cont) if cont >= 0 else -1
-	var ports := {}
-	for i in COUNTRIES.size():
-		if COUNTRIES[i][4]:
-			ports[i] = _find_port(i)
-	return [cols, rows, land, country, ports]
+	for i in zones.size():
+		if zones[i].port:
+			var found := _find_port(zones[i].pos)
+			zones[i].port_ok = found != Vector2.INF
+			zones[i].port_pos = found if zones[i].port_ok else zones[i].pos
 
 
 static func _wobble(p: Vector2) -> float:
@@ -183,13 +226,14 @@ static func _wobble(p: Vector2) -> float:
 
 func _continent_at(p: Vector2) -> int:
 	var w := _wobble(p)
-	for b in BLOBS:
-		var d: Vector2 = (p - b[1]) / b[2]
-		if d.length_squared() <= w * w:
+	var world := Vector3(p.x, 0, p.y)
+	for b in _blobs:
+		var local: Vector3 = b[1] * world
+		if local.x * local.x + local.z * local.z <= w * w:
 			return b[0]
-	for br in BRIDGES:
-		var closest := Geometry2D.get_closest_point_to_segment(p, br[1], br[2])
-		if p.distance_to(closest) <= br[3] * 0.5 * w:
+	for br in _bridges:
+		var local: Vector3 = br[1] * world
+		if absf(local.x) <= 0.5 * w and absf(local.z) <= 0.5:
 			return br[0]
 	return -1
 
@@ -197,10 +241,10 @@ func _continent_at(p: Vector2) -> int:
 func _nearest_capital(p: Vector2, cont: int) -> int:
 	var best := -1
 	var best_d := INF
-	for i in COUNTRIES.size():
-		if COUNTRIES[i][1] != cont:
+	for i in zones.size():
+		if zones[i].continent != cont:
 			continue
-		var d := p.distance_squared_to(COUNTRIES[i][2])
+		var d := p.distance_squared_to(zones[i].pos)
 		if d < best_d:
 			best_d = d
 			best = i
@@ -208,10 +252,9 @@ func _nearest_capital(p: Vector2, cont: int) -> int:
 
 
 ## Open water near the capital, at least 3 cells from any land, for boats to launch.
-func _find_port(i: int) -> Vector2:
-	var cap: Vector2 = COUNTRIES[i][2]
+func _find_port(cap: Vector2) -> Vector2:
 	var start := Vector2i(int(cap.x / CELL), int(cap.y / CELL))
-	for r in range(1, 60):
+	for r in range(1, PORT_SEARCH):
 		var best := Vector2.INF
 		for dy in range(-r, r + 1):
 			for dx in range(-r, r + 1):
@@ -225,7 +268,7 @@ func _find_port(i: int) -> Vector2:
 					best = p
 		if best != Vector2.INF:
 			return best
-	return cap
+	return Vector2.INF
 
 
 func _open_water(x: int, y: int, r: int) -> bool:

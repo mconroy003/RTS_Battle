@@ -94,7 +94,7 @@ func sim_roster() -> Array:
 
 
 func add_ai() -> void:
-	if mode == Mode.CLIENT or roster.size() >= MapDef.MAX_PLAYERS:
+	if mode == Mode.CLIENT or roster.size() >= MapDef.max_players():
 		return
 	var slot := _free_slot()
 	_add(slot, "Computer", slot, true)
@@ -156,7 +156,7 @@ func _register(player_name: String) -> void:
 		return
 	if in_game:
 		_rejected.rpc_id(peer, "That game has already started.")
-	elif roster.size() >= MapDef.MAX_PLAYERS:
+	elif roster.size() >= MapDef.max_players():
 		_rejected.rpc_id(peer, "That game is full.")
 	else:
 		var slot := _free_slot()

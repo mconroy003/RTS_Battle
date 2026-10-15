@@ -1,3 +1,4 @@
+@tool
 class_name Palette
 extends RefCounted
 ## Team colors plus cached materials and primitive meshes for the procedural models.
