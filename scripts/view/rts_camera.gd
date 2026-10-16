@@ -37,7 +37,9 @@ func _process(delta: float) -> void:
 		float(Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_LEFT)),
 		float(Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_UP)))
 	var edge := Settings.edge_pan_pixels
-	if edge > 0 and DisplayServer.window_is_focused() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+	# No edge-scrolling while the mouse is over a panel, button or menu.
+	var over_ui := get_viewport().gui_get_hovered_control() != null
+	if edge > 0 and not over_ui and DisplayServer.window_is_focused() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
 		var m := get_viewport().get_mouse_position()
 		var size := get_viewport().get_visible_rect().size
 		if Rect2(Vector2.ZERO, size).has_point(m):
