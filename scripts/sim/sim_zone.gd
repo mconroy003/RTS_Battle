@@ -14,6 +14,8 @@ var has_port := false
 var port_pos := Vector2.ZERO
 ## Owning player slot, or Simulation.NEUTRAL if unclaimed.
 var owner := -1
+## Player who started here (NEUTRAL if nobody). Homelands are slower to capture.
+var home_of := -1
 ## Player currently capturing (for colour), their alliance, and how far along (0..1).
 var capturer := -1
 var capture_alliance := -1

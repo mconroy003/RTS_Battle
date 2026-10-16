@@ -112,8 +112,13 @@ func _box_select(additive: bool) -> void:
 
 
 func _order_at(screen: Vector2, attack_move: bool) -> void:
+	order_to(game.camera.screen_to_ground(screen), pick_unit(screen), attack_move)
+
+
+## Right-click order at a map point (from the 3D view or the minimap): move, attack,
+## board a boat, land troops, or set the selected country's rally point.
+func order_to(ground: Variant, target: SimUnit, attack_move: bool) -> void:
 	game.attack_move_armed = false
-	var ground = game.camera.screen_to_ground(screen)
 	var ids: Array = game.selected.keys()
 	if ids.is_empty():
 		var base := game.training_base()
@@ -128,7 +133,6 @@ func _order_at(screen: Vector2, attack_move: bool) -> void:
 		var u := sim.get_unit(id)
 		if u != null:
 			(boats if u.naval else troops).append(id)
-	var target := pick_unit(screen)
 	if target != null and sim.are_enemies(game.local_player, target.owner):
 		game.issue({"type": "attack", "units": ids, "target": target.id})
 		FxRing.spawn(game, target.pos, Color("e05a4a"))

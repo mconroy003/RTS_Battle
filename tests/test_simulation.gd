@@ -12,16 +12,24 @@ const SALTMERE := 6
 
 
 func _init() -> void:
+	# If any game script fails to compile, everything below errors without failing a check.
+	var probe = Simulation.new()
+	if probe == null or AiPlayer.new(probe, 0) == null or SnapshotCodec.new() == null or MapDef.new() == null:
+		print("FAIL game scripts did not compile")
+		quit(1)
+		return
 	_test_world_map()
 	_test_map_editing()
 	_test_neutral_guards_and_capture()
 	_test_training_and_rally()
 	_test_rejects_bad_commands()
 	_test_counter_bonus()
+	_test_anti_snowball()
 	_test_kill_bounty()
 	_test_pathfinding_stays_on_land()
 	_test_boat_transport()
 	_test_naval_combat()
+	_test_elimination()
 	_test_alliances()
 	_test_snapshot_mirror()
 	_test_full_match_runs(2)
@@ -133,9 +141,32 @@ func _test_neutral_guards_and_capture() -> void:
 	sim._go_idle(scout)
 	_run(sim, 1.0)
 	_check(fen.progress > 0.0 and spot.distance_to(fen.pos) > 15.0, "a unit inside the border (%.0f from the capital) starts capturing" % spot.distance_to(fen.pos))
-	_run(sim, sim.capture_time_of(fen))
+	_run(sim, sim.capture_time_of(fen, 0) + 0.5)
 	_check(fen.owner == 0, "and captures it without visiting the capital")
 	_check(sim.capture_time_of(sim.zones[9]) > sim.capture_time_of(fen), "The Crown takes longer to capture")
+
+
+func _test_anti_snowball() -> void:
+	print("anti-snowball")
+	var sim := _duel()
+	var home := sim.zones[HIGHWOLD]
+	var other := sim.zones[1]
+	_check(sim.capture_time_of(home, 1) > sim.capture_time_of(other, 1) * 1.9, "a homeland takes about twice as long to capture")
+	var t1 := sim.capture_time_of(other, 0)
+	for z in sim.zones.slice(3, 9):
+		z.owner = 0
+	_check(sim.capture_time_of(other, 0) > t1 * 1.3, "a big empire captures more slowly")
+	sim.step(Simulation.TICK)
+	_check(sim.catch_up_bonus(1) > 0.0 and sim.catch_up_bonus(0) == 0.0, "the player who is behind gets catch-up gold (%.1f/s)" % sim.catch_up_bonus(1))
+	var inf: SimUnit = _of_type(sim, 0, "infantry")[0]
+	var victim: SimUnit = _of_type(sim, Simulation.NEUTRAL, "ranged")[0]
+	inf.pos = home.pos + Vector2(3, 0)  # inside our own country, away from the hero
+	for u in _of_type(sim, 0, "hero"):
+		u.pos = Vector2(122, 26)
+	var hp := victim.hp
+	sim._attack(inf, victim)
+	var expected: float = inf.stats.dmg * UnitTypes.COUNTER_MULT * Simulation.HOME_GROUND_MULT
+	_check(is_equal_approx(hp - victim.hp, expected), "units hit harder on their own ground")
 
 
 func _test_training_and_rally() -> void:
@@ -268,6 +299,22 @@ func _test_naval_combat() -> void:
 	_check(bounty[0] == expected, "sinking a loaded boat pays for the boat and its passenger (%d gold)" % bounty[0])
 
 
+func _test_elimination() -> void:
+	print("elimination")
+	var sim := _duel()
+	sim.zones[12].owner = 0  # blue takes red's only country; red still has its army
+	var out := [-1]
+	sim.player_eliminated.connect(func(p: int) -> void: out[0] = p)
+	for u in sim.units_of(1):
+		u.pos = Vector2(4, 4)  # hiding somewhere they can't capture anything
+		sim._go_idle(u)
+	_run(sim, Simulation.HOMELESS_GRACE - 5.0)
+	_check(out[0] == -1 and not sim.units_of(1).is_empty(), "a player with no countries gets a grace period")
+	_run(sim, 6.5)
+	_check(out[0] == 1 and sim.units_of(1).is_empty(), "after %d seconds without a country they're out" % Simulation.HOMELESS_GRACE)
+	_check(sim.winner == 0, "and the game ends")
+
+
 func _test_alliances() -> void:
 	print("alliances")
 	var sim := Simulation.new()
@@ -290,7 +337,11 @@ func _test_snapshot_mirror() -> void:
 	host.apply_command({"type": "train", "player": 0, "unit_type": "sloop", "zone": HIGHWOLD})
 	var client := Simulation.new()
 	client.setup(MapDef.for_players(2), [{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 1}], false)
+	var codec := SnapshotCodec.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
 	var boarded := false
+	var dropped := [0, 0]
 	for i in int(20.0 / Simulation.TICK):
 		host.step(Simulation.TICK)
 		var sloops := _of_type(host, 0, "sloop")
@@ -298,14 +349,40 @@ func _test_snapshot_mirror() -> void:
 			boarded = true
 			host.apply_command({"type": "board", "player": 0, "units": _ids(_of_type(host, 0, "infantry")), "boat": sloops[0].id})
 		if i % 2 == 0:
-			client.apply_snapshot(bytes_to_var(var_to_bytes(host.encode_snapshot())))
-	client.apply_snapshot(bytes_to_var(var_to_bytes(host.encode_snapshot())))
-	_check(client.units.size() == host.units.size(), "client has the same units as the host")
+			for chunk in codec.encode(host):
+				dropped[1] += 1
+				if rng.randf() < 0.2:  # a bad connection: lose 1 packet in 5
+					dropped[0] += 1
+					continue
+				SnapshotCodec.apply(client, chunk)
+	# One more second of updates over a good connection (includes a keyframe).
+	for i in int(1.0 / Simulation.TICK):
+		host.step(Simulation.TICK)
+		if i % 2 == 0:
+			for chunk in codec.encode(host):
+				SnapshotCodec.apply(client, chunk)
+	for chunk in codec.encode(host):
+		SnapshotCodec.apply(client, chunk)
+	_check(client.units.size() == host.units.size(), "client has the same units as the host after losing %d of %d packets" % dropped)
+	var worst := 0.0
+	for u in host.units:
+		var c := client.get_unit(u.id)
+		worst = maxf(worst, INF if c == null else c.pos.distance_to(u.pos))
+	_check(worst < 0.2, "every unit is where the host has it (worst %.3f)" % worst)
 	var hs: SimUnit = _of_type(host, 0, "sloop")[0]
 	var cs := client.get_unit(hs.id)
 	_check(cs != null and cs.cargo.size() == hs.cargo.size() and hs.cargo.size() > 0, "client sees who is aboard the boat (%d)" % hs.cargo.size())
-	_check(is_equal_approx(client.gold[0], host.gold[0]), "gold matches")
-	print("    snapshot size: %d bytes for %d units" % [var_to_bytes(host.encode_snapshot()).size(), host.units.size()])
+	_check(absf(client.gold[0] - host.gold[0]) < 0.01, "gold matches")
+	# A huge battle still fits every packet under the limit.
+	for k in 400:
+		host._add_unit(k % 2, UnitTypes.LAND_ORDER[k % 4], Vector2(20 + (k % 20) * 3, 20 + (k / 20) * 3))
+	var chunks := codec.encode(host)
+	var biggest := 0
+	var total := 0
+	for c in chunks:
+		biggest = maxi(biggest, c.size())
+		total += c.size()
+	_check(biggest <= 1200, "with %d units every packet stays under 1200 bytes (biggest %d, %d packets, %d bytes total)" % [host.units.size(), biggest, chunks.size(), total])
 
 
 func _test_full_match_runs(n: int) -> void:

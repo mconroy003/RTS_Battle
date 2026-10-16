@@ -58,7 +58,7 @@ transform = Transform3D(15, 0, 0, 0, 1, 0, 0, 0, 13, 150, 0, 32)
 script = ExtResource("3_blob")
 
 [node name="Bridge1" type="Node3D" parent="Northreach"]
-transform = Transform3D(-0.8682, 0, 24, 0, 1, 0, -6.9459, 0, -3, 72, 0, 36.5)
+transform = Transform3D(-1.2403, 0, 24, 0, 1, 0, -9.9227, 0, -3, 72, 0, 36.5)
 script = ExtResource("4_bridge")
 
 [node name="Frostmark" type="Node3D" parent="Northreach"]
@@ -94,7 +94,7 @@ transform = Transform3D(15, 0, 0, 0, 1, 0, 0, 0, 13, 150, 0, 115)
 script = ExtResource("3_blob")
 
 [node name="Bridge1" type="Node3D" parent="Southlands"]
-transform = Transform3D(-1.6977, 0, 24, 0, 1, 0, -6.791, 0, -6, 174, 0, 111)
+transform = Transform3D(-2.4253, 0, 24, 0, 1, 0, -9.7014, 0, -6, 174, 0, 111)
 script = ExtResource("4_bridge")
 
 [node name="Saltmere" type="Node3D" parent="Southlands"]
@@ -122,11 +122,11 @@ transform = Transform3D(21, 0, 0, 0, 1, 0, 0, 0, 13, 120, 0, 75)
 script = ExtResource("3_blob")
 
 [node name="Bridge1" type="Node3D" parent="The Heartland"]
-transform = Transform3D(7, 0, 0, 0, 1, 0, 0, 0, 18, 120, 0, 55)
+transform = Transform3D(10, 0, 0, 0, 1, 0, 0, 0, 18, 120, 0, 55)
 script = ExtResource("4_bridge")
 
 [node name="Bridge2" type="Node3D" parent="The Heartland"]
-transform = Transform3D(7, 0, 0, 0, 1, 0, 0, 0, 18, 120, 0, 95)
+transform = Transform3D(10, 0, 0, 0, 1, 0, 0, 0, 18, 120, 0, 95)
 script = ExtResource("4_bridge")
 
 [node name="The Crown" type="Node3D" parent="The Heartland"]

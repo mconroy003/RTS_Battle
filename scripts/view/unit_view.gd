@@ -14,6 +14,8 @@ var _base_scale := 1.0
 var _prev := Vector2.ZERO
 var _cur := Vector2.ZERO
 var _phase := 0.0
+## Clients: recent positions from the host with receive times, [[t, Vector2], ...].
+var _samples: Array = []
 
 
 func setup(u: SimUnit) -> void:
@@ -48,11 +50,34 @@ func end_tick(u: SimUnit) -> void:
 	_cur = u.pos
 
 
+func push_sample(t: float, p: Vector2) -> void:
+	_samples.append([t, p])
+	if _samples.size() > 8:
+		_samples.pop_front()
+
+
+## Position at time `t`, interpolated between received samples (holds the last one).
+func buffered_pos(t: float) -> Vector2:
+	if _samples.is_empty():
+		return _cur
+	if t <= _samples[0][0]:
+		return _samples[0][1]
+	for i in range(_samples.size() - 1):
+		var a: Array = _samples[i]
+		var b: Array = _samples[i + 1]
+		if t <= b[0]:
+			return (a[1] as Vector2).lerp(b[1], (t - a[0]) / maxf(0.001, b[0] - a[0]))
+	return _samples[_samples.size() - 1][1]
+
+
 func render(u: SimUnit, alpha: float, t: float, selected: bool) -> void:
+	render_at(_prev.lerp(_cur, alpha), u, t, selected)
+
+
+func render_at(p: Vector2, u: SimUnit, t: float, selected: bool) -> void:
 	visible = u.is_deployed()
 	if not visible:
 		return
-	var p := _prev.lerp(_cur, alpha)
 	var y := 0.0
 	if naval:
 		y = WorldBuilder.WATER_Y - 0.15 + sin(t * 1.6 + _phase) * 0.08

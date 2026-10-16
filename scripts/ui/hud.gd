@@ -20,6 +20,8 @@ var _again_btn: Button
 var _train_buttons := {}
 var _bases_key := ""
 var _score_timer := 0.0
+var _warning: Label
+var _homeless_since := -1.0
 
 
 func _init(p_game: Game) -> void:
@@ -92,12 +94,28 @@ func _ready() -> void:
 	help_panel.add_child(UiKit.label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a country, then Q W E R: train\nPorts: T sloop (5), Y galleon (10)\nRight-click your boat: board it\nLoaded boat + right-click land: land troops\nRight-click with country selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, UiKit.MUTED))
 	right.add_child(help_panel)
 
+	# Minimap, bottom left
+	var map_panel := UiKit.panel()
+	map_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 16)
+	map_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	root.add_child(map_panel)
+	map_panel.add_child(Minimap.new(game))
+
 	# Toasts, top centre
 	_toasts = UiKit.vbox(6)
 	_toasts.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 16)
 	_toasts.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_toasts.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_toasts)
+
+	# "Retake a country" countdown
+	_warning = UiKit.label("", 22, Color("ff8a7a"))
+	_warning.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 90)
+	_warning.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_warning.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_warning.add_theme_constant_override("outline_size", 6)
+	_warning.add_theme_color_override("font_outline_color", Color.BLACK)
+	root.add_child(_warning)
 
 	# In-game menu: settings + leave
 	_menu = CenterContainer.new()
@@ -168,6 +186,16 @@ func refresh() -> void:
 			var s := UnitTypes.get_stats(item.type)
 			parts.append("%s %d%%" % [s.name, int(item.t / s.time * 100)] if i == 0 else s.name)
 		_queue.text = "Queue: " + "  ·  ".join(parts)
+
+	var homeless := sim.zones_of(me).is_empty() and not sim.units_of(me).is_empty() and sim.winner == Simulation.NO_WINNER
+	if homeless and _homeless_since < 0.0:
+		_homeless_since = sim.time
+	elif not homeless:
+		_homeless_since = -1.0
+	_warning.visible = homeless
+	if homeless:
+		var left := maxi(0, int(Simulation.HOMELESS_GRACE - (sim.time - _homeless_since)))
+		_warning.text = "You have no countries! Capture one within %d seconds or you're out." % left
 
 	_score_timer -= get_process_delta_time()
 	if _score_timer <= 0.0:

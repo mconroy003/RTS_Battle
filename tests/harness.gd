@@ -86,14 +86,18 @@ func _net_step(game: Game) -> void:
 		var ids := game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
 		game.issue({"type": "move", "units": ids, "to": Vector2(190, 74)})
 		print("[client] sent move for %d units" % ids.size())
-	if _game_time > 12.0:
+	if _game_time > 12.0 and not has_meta("reported"):
+		set_meta("reported", true)
 		var army := game.sim.units_of(1)
 		var center := Vector2.ZERO
 		for u in army:
 			center += u.pos
 		center /= maxi(1, army.size())
 		print("[%s] local_player=%d units=%d guest_army=%d guest_army_center=(%.1f, %.1f) gold=%s" % [_mode, game.local_player, game.sim.units.size(), army.size(), center.x, center.y, game.sim.gold])
-		get_tree().quit(0)
+		if _mode == "client":
+			get_tree().quit(0)
+	if _mode == "host" and _game_time > 16.0:
+		get_tree().quit(0)  # stay up a little so the client can report before we disconnect
 
 
 func _screenshot_step(game: Game) -> void:

@@ -36,6 +36,8 @@ var rows := 0
 var land := PackedByteArray()
 ## Per cell: country index, or -1 for sea.
 var country := PackedInt32Array()
+## For each country, the countries it shares a land border with.
+var neighbors: Array[PackedInt32Array] = []
 
 ## Land shapes in map space: [continent, inverse transform] (unit circle / unit square).
 var _blobs: Array = []
@@ -54,6 +56,7 @@ static func for_players(count: int) -> MapDef:
 	m.rows = t.rows
 	m.land = t.land
 	m.country = t.country
+	m.neighbors = t.neighbors
 	m.zones = t.zones.duplicate(true)
 	m.all_starts = t.all_starts.duplicate()
 	var n := clampi(count, 2, maxi(2, t.all_starts.size()))
@@ -213,6 +216,21 @@ func _generate() -> void:
 			var i := y * cols + x
 			land[i] = 1 if cont >= 0 else 0
 			country[i] = _nearest_capital(p, cont) if cont >= 0 else -1
+	var touching := []
+	for i in zones.size():
+		touching.append({})
+	for y in rows:
+		for x in cols:
+			var a := country[y * cols + x]
+			if a < 0:
+				continue
+			for b in [country[y * cols + x + 1] if x + 1 < cols else -1, country[(y + 1) * cols + x] if y + 1 < rows else -1]:
+				if b >= 0 and b != a:
+					touching[a][b] = true
+					touching[b][a] = true
+	neighbors.clear()
+	for i in zones.size():
+		neighbors.append(PackedInt32Array(touching[i].keys()))
 	for i in zones.size():
 		if zones[i].port:
 			var found := _find_port(zones[i].pos)

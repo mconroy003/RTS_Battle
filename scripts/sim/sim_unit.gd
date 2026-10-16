@@ -34,6 +34,15 @@ var swing := 0.0
 var stuck_time := 0.0
 var last_dist := INF
 var repath_timer := 0.0
+## Blocked-movement detection: route length left when the timer started, and re-plan attempts.
+var progress_left := INF
+var progress_timer := 0.0
+var repaths := 0
+## Chasing: closest we've got to the current target and how long since we improved.
+## Targets we couldn't reach are ignored for a while: {unit id: until time}.
+var chase_best := INF
+var chase_timer := 0.0
+var ignore := {}
 
 var radius: float:
 	get:

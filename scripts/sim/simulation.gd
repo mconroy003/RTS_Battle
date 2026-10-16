@@ -1,7 +1,7 @@
 class_name Simulation
 extends RefCounted
 ## Authoritative game state and rules. No nodes and no rendering.
-## The host runs step(); clients keep a mirror updated from snapshots (apply_snapshot)
+## The host runs step(); clients keep a mirror updated from snapshots (SnapshotCodec)
 ## and never run the rules themselves. Every player action enters through
 ## apply_command(), which checks the sender owns what it's commanding.
 ##
@@ -14,6 +14,7 @@ signal unit_died(unit: SimUnit)
 signal zone_captured(zone: SimZone, player: int)
 signal zone_under_attack(zone: SimZone, attacker: int)
 signal bounty_earned(player: int, amount: int, at: Vector2)
+signal player_eliminated(player: int)
 signal game_over(winning_alliance: int)
 
 const TICK := 1.0 / 30.0
@@ -29,12 +30,37 @@ const START_GOLD := 200.0
 const BASE_INCOME := 2.0
 ## Share of a unit's cost paid to whoever kills it.
 const KILL_BOUNTY := 0.3
+## Anti-snowball rules:
+## a player's home country takes this many times longer to capture while they still hold it,
+const HOMELAND_CAPTURE_MULT := 2.0
+## each country the capturer already owns makes further captures this much slower (capped),
+const EMPIRE_CAPTURE_SLOWDOWN := 0.06
+const EMPIRE_SLOWDOWN_CAP := 0.6
+## units fighting inside their own side's territory hit this much harder,
+const HOME_GROUND_MULT := 1.15
+## and players below the average country count get this much gold/s per country behind.
+const CATCH_UP_INCOME := 1.0
+const CATCH_UP_CAP := 4.0
 const SHOT_SPEED := 38.0
 const FORMATION_SPACING := 2.3
 const BOAT_SPACING := 5.0
 ## How close a unit must get to its boat to climb aboard.
 const BOARD_RANGE := 3.5
 const REPATH_INTERVAL := 1.0
+## Give up chasing a target we can't get closer to after this long, and ignore it for a while.
+const CHASE_GIVE_UP := 4.0
+const IGNORE_FOR := 15.0
+## Give up walking to a boat after this long.
+const BOARD_GIVE_UP := 40.0
+## Troops standing at the shore nearest their boat can board it from this far (rowing out).
+const DOCK_REACH := 14.0
+## A player with no countries has this long to retake one before they're out of the game.
+const HOMELESS_GRACE := 60.0
+## Seconds without real movement before a unit re-plans, and how many re-plans before it gives up.
+const BLOCKED_CHECK := 1.5
+const MAX_REPATHS := 3
+## Idle units only walk back to their post when pushed or lured further than this.
+const GUARD_SLACK := 5.0
 const BUCKET := 6.0
 const START_ARMY := ["heavy", "heavy", "infantry", "infantry", "infantry", "infantry", "hero", "ranged", "ranged", "ranged"]
 
@@ -59,6 +85,11 @@ var _got_snapshot := false
 var _nav_land: AStarGrid2D
 var _nav_sea: AStarGrid2D
 var _buckets := {}
+var _catch_up_cache := {}
+## Players currently without a country: player -> time they lost their last one.
+var homeless_since := {}
+var eliminated := {}
+var _catch_up_timer := 0.0
 
 
 # ---------------------------------------------------------------- setup
@@ -91,6 +122,7 @@ func setup(p_map: MapDef, roster: Array, spawn_units := true) -> void:
 		alliance[slot] = roster[seat].alliance
 		gold[slot] = START_GOLD
 		zones[map.starts[seat]].owner = slot
+		zones[map.starts[seat]].home_of = slot
 	if _mirror:
 		return
 	_build_nav()
@@ -197,7 +229,39 @@ func income(player: int) -> float:
 	var total := BASE_INCOME
 	for z in zones_of(player):
 		total += z.value
-	return total
+	return total + catch_up_bonus(player)
+
+
+## Extra gold/s for players holding fewer countries than the average player still in the game.
+## Cached once per simulated second on the host.
+func catch_up_bonus(player: int) -> float:
+	if _catch_up_cache.has(player):
+		return _catch_up_cache[player]
+	return _compute_catch_up(player)
+
+
+func _compute_catch_up(player: int) -> float:
+	var owned := {}
+	for z in zones:
+		if z.owner != NEUTRAL:
+			owned[z.owner] = owned.get(z.owner, 0) + 1
+	var alive := 0
+	var total := 0
+	for p in players:
+		if owned.has(p) or _has_units(p):
+			alive += 1
+			total += owned.get(p, 0)
+	if alive == 0 or not (owned.has(player) or _has_units(player)):
+		return 0.0
+	var behind: float = float(total) / alive - owned.get(player, 0)
+	return clampf(behind * CATCH_UP_INCOME, 0.0, CATCH_UP_CAP)
+
+
+func _has_units(player: int) -> bool:
+	for u in units:
+		if u.owner == player:
+			return true
+	return false
 
 
 func army_size(player: int) -> int:
@@ -301,13 +365,16 @@ func apply_command(cmd: Dictionary) -> void:
 					u.order = {"kind": "attack", "target": target.id}
 					u.target_id = target.id
 					u.path = PackedVector2Array()
+					u.chase_best = INF
+					u.chase_timer = 0.0
+					u.ignore.erase(target.id)
 		"board":
 			var boat := get_unit(int(cmd.get("boat", 0)))
 			if boat == null or boat.owner != player or not boat.naval:
 				return
 			for u in _owned_units(player, cmd.get("units", [])):
 				if not u.naval:
-					u.order = {"kind": "board", "boat": boat.id}
+					u.order = {"kind": "board", "boat": boat.id, "since": time}
 					u.target_id = 0
 					u.repath_timer = 0.0
 		"unload":
@@ -353,6 +420,12 @@ func step(dt: float) -> void:
 	if winner != NO_WINNER or _mirror:
 		return
 	time += dt
+	_catch_up_timer -= dt
+	if _catch_up_timer <= 0.0:
+		_catch_up_timer = 1.0
+		_catch_up_cache.clear()
+		for p in players:
+			_catch_up_cache[p] = _compute_catch_up(p)
 	for p in players:
 		gold[p] += income(p) * dt
 	_update_production(dt)
@@ -400,7 +473,10 @@ func _update_unit(u: SimUnit, dt: float) -> void:
 		return
 	if kind == "unload":
 		if _follow_path(u, dt):
-			_disembark(u)
+			if u.pos.distance_to(u.order.at) < 8.0:
+				_disembark(u)
+			else:
+				_go_idle(u)  # couldn't reach the landing spot; keep the troops aboard
 		return
 	if kind == "attack":
 		var ordered := get_unit(u.order.target)
@@ -420,6 +496,8 @@ func _update_unit(u: SimUnit, dt: float) -> void:
 			if target != null:
 				u.target_id = target.id
 				u.repath_timer = 0.0
+				u.chase_best = INF
+				u.chase_timer = 0.0
 	# Idle units don't chase forever; they return to their post.
 	if target != null and kind == "idle" and u.guard.distance_to(target.pos) > LEASH_RANGE:
 		target = null
@@ -429,14 +507,31 @@ func _update_unit(u: SimUnit, dt: float) -> void:
 		var gap := u.pos.distance_to(target.pos) - u.radius - target.radius
 		if gap <= s.range:
 			u.facing = (target.pos - u.pos).angle()
+			u.chase_best = gap
+			u.chase_timer = 0.0
 			if u.cooldown <= 0.0:
 				_attack(u, target)
 		else:
+			# Can't close the distance (across water, around a coast)? Drop it for a while.
+			u.chase_timer += dt
+			if gap < u.chase_best - 0.5:
+				u.chase_best = gap
+				u.chase_timer = 0.0
+			elif u.chase_timer > CHASE_GIVE_UP:
+				u.ignore[target.id] = time + IGNORE_FOR
+				u.target_id = 0
+				u.chase_best = INF
+				u.chase_timer = 0.0
+				if kind == "attack":
+					_go_idle(u)
+				elif kind == "idle":
+					u.path = PackedVector2Array()
+				return
 			_chase(u, target.pos, dt)
 	elif kind == "move" or kind == "amove":
 		if _follow_path(u, dt):
 			_go_idle(u)
-	elif u.pos.distance_to(u.guard) > 1.8:
+	elif u.pos.distance_to(u.guard) > GUARD_SLACK:
 		_chase(u, u.guard, dt)
 
 
@@ -460,23 +555,58 @@ func _follow_path(u: SimUnit, dt: float) -> bool:
 	u.last_dist = d
 	if d < 0.5 or u.stuck_time > 0.5:
 		return true
+	# Blocked (pushed off the route onto a coastline, or jammed in a crowd): re-plan from
+	# here; after a few failed tries, give up and hold position.
+	u.progress_timer += dt
+	if u.progress_timer >= BLOCKED_CHECK:
+		var left: float = _route_left(u)
+		var stalled: bool = left > u.progress_left - 0.75
+		u.progress_timer = 0.0
+		u.progress_left = left
+		if stalled:
+			u.repaths += 1
+			if u.repaths > MAX_REPATHS or d < 6.0:
+				return true
+			_path_to(u, goal)
+		else:
+			u.repaths = 0
 	_step_toward(u, u.path[u.path_i], dt)
 	return false
 
 
 func _path_to(u: SimUnit, to: Vector2) -> void:
-	var nav := _nav_sea if u.naval else _nav_land
-	var from_c := map.cell_of(nearest_navigable(u.pos, u.naval))
-	var goal := nearest_navigable(to, u.naval)
+	_set_path(u, _plan(u.pos, to, u.naval))
+
+
+## A smoothed route from `from` to `to` for land units or boats.
+func _plan(from: Vector2, to: Vector2, naval: bool) -> PackedVector2Array:
+	var nav := _nav_sea if naval else _nav_land
+	var from_c := map.cell_of(nearest_navigable(from, naval))
+	var goal := nearest_navigable(to, naval)
 	var raw := nav.get_point_path(from_c, map.cell_of(goal), true)
 	if raw.is_empty():
-		u.path = PackedVector2Array([goal])
-	else:
-		raw[raw.size() - 1] = goal
-		u.path = _smooth(raw, u.naval)
+		return PackedVector2Array([goal])
+	raw[raw.size() - 1] = goal
+	return _smooth(raw, naval)
+
+
+func _set_path(u: SimUnit, path: PackedVector2Array) -> void:
+	u.path = path
 	u.path_i = 0
 	u.stuck_time = 0.0
 	u.last_dist = INF
+	u.progress_timer = 0.0
+	u.progress_left = INF
+
+
+## Distance still to walk along the current path.
+func _route_left(u: SimUnit) -> float:
+	if u.path_i >= u.path.size():
+		return 0.0
+	var total := u.pos.distance_to(u.path[u.path_i])
+	for k in range(u.path_i, u.path.size() - 1):
+		total += u.path[k].distance_to(u.path[k + 1])
+	return total
 
 
 ## Drop waypoints that can be skipped with a straight, unobstructed walk.
@@ -528,10 +658,13 @@ func _go_idle(u: SimUnit) -> void:
 
 func _update_boarding(u: SimUnit, dt: float) -> void:
 	var boat := get_unit(u.order.boat)
-	if boat == null or not boat.is_deployed() or boat.cargo.size() >= boat.stats.capacity:
+	if boat == null or not boat.is_deployed() or boat.cargo.size() >= boat.stats.capacity \
+			or time - u.order.get("since", time) > BOARD_GIVE_UP:
 		_go_idle(u)
 		return
-	if u.pos.distance_to(boat.pos) <= boat.radius + u.radius + BOARD_RANGE:
+	var shore := nearest_navigable(boat.pos, false)
+	var at_dock := u.pos.distance_to(shore) < 2.0 and u.pos.distance_to(boat.pos) < DOCK_REACH
+	if at_dock or u.pos.distance_to(boat.pos) <= boat.radius + u.radius + BOARD_RANGE:
 		boat.cargo.append(u.id)
 		u.carrier = boat.id
 		u.pos = boat.pos
@@ -541,7 +674,7 @@ func _update_boarding(u: SimUnit, dt: float) -> void:
 		return
 	if u.repath_timer <= 0.0:
 		u.repath_timer = REPATH_INTERVAL
-		_path_to(u, nearest_navigable(boat.pos, false))
+		_path_to(u, shore)
 	_follow_path(u, dt)
 
 
@@ -566,7 +699,7 @@ func _nearest_enemy(u: SimUnit, max_range: float) -> SimUnit:
 	var best: SimUnit = null
 	var best_d := max_range
 	for e: SimUnit in _nearby(u.pos, max_range + 3.0):
-		if not e.is_alive() or not can_attack(u, e):
+		if not e.is_alive() or not can_attack(u, e) or u.ignore.get(e.id, 0.0) > time:
 			continue
 		var d := u.pos.distance_to(e.pos) - e.radius
 		if d < best_d:
@@ -581,6 +714,8 @@ func _attack(u: SimUnit, t: SimUnit) -> void:
 		dmg *= UnitTypes.COUNTER_MULT
 	if u.type != "hero" and _hero_near(u):
 		dmg *= UnitTypes.HERO_AURA_MULT
+	if not u.naval and _on_home_ground(u):
+		dmg *= HOME_GROUND_MULT
 	u.cooldown = u.stats.cooldown
 	u.swing = 0.22
 	if u.stats.range >= UnitTypes.RANGED_MIN:
@@ -590,6 +725,13 @@ func _attack(u: SimUnit, t: SimUnit) -> void:
 		})
 	else:
 		_damage(t, dmg, u)
+
+
+func _on_home_ground(u: SimUnit) -> bool:
+	if u.owner == NEUTRAL:
+		return true  # garrisons defend their own country
+	var c := map.country_at(u.pos)
+	return c >= 0 and zones[c].owner != NEUTRAL and not are_enemies(zones[c].owner, u.owner)
 
 
 func _hero_near(u: SimUnit) -> bool:
@@ -751,7 +893,7 @@ func _update_zones(dt: float) -> void:
 					z.capture_alliance = al
 					z.capturer = lead
 					var n: int = counts[al]
-					z.progress += dt / capture_time * minf(2.0, 1.0 + 0.15 * (n - 1))
+					z.progress += dt / capture_time_of(z, lead) * minf(2.0, 1.0 + 0.15 * (n - 1))
 					if z.progress >= 1.0:
 						_capture(z, lead)
 				continue
@@ -763,8 +905,14 @@ func _update_zones(dt: float) -> void:
 				z.capturer = NEUTRAL
 
 
-func capture_time_of(z: SimZone) -> float:
-	return CAPTURE_TIME * (1.0 + 0.25 * (z.tier - 1))
+## Seconds for one unit to capture `z`. Bigger prizes, homelands and big empires take longer.
+func capture_time_of(z: SimZone, capturer := NEUTRAL) -> float:
+	var t := CAPTURE_TIME * (1.0 + 0.25 * (z.tier - 1))
+	if z.home_of != NEUTRAL and z.owner == z.home_of:
+		t *= HOMELAND_CAPTURE_MULT
+	if capturer != NEUTRAL:
+		t *= 1.0 + minf(EMPIRE_SLOWDOWN_CAP, EMPIRE_CAPTURE_SLOWDOWN * zones_of(capturer).size())
+	return t
 
 
 ## Units of each side inside a country's borders: {alliance (or NEUTRAL): count}.
@@ -802,6 +950,21 @@ func _capture(z: SimZone, player: int) -> void:
 
 
 func _check_victory() -> void:
+	# No countries for too long: you're out (your remaining units are disbanded).
+	for p in players:
+		if eliminated.has(p) or not zones_of(p).is_empty():
+			homeless_since.erase(p)
+			continue
+		if not homeless_since.has(p):
+			homeless_since[p] = time
+		elif time - homeless_since[p] > HOMELESS_GRACE:
+			eliminated[p] = true
+			homeless_since.erase(p)
+			for u in units_of(p):
+				u.hp = 0.0
+				u.last_hit_by = -1
+			_remove_dead()
+			player_eliminated.emit(p)
 	var alive := {}
 	var holdings := {}
 	for z in zones:
@@ -894,104 +1057,24 @@ func _formation(group: Array, to: Vector2, kind: String) -> void:
 	var sorted := group.duplicate()
 	sorted.sort_custom(func(a: SimUnit, b: SimUnit) -> bool: return rank[a.type] < rank[b.type])
 	var spots := _formation_slots(n, goal, fwd, BOAT_SPACING if naval else FORMATION_SPACING, naval)
+	# Plan one route for the group and share it, instead of one search per unit
+	# (big armies would otherwise cause a hitch). Stragglers get their own route.
+	var shared := _plan(center, goal, naval) if n >= 3 else PackedVector2Array()
 	for i in n:
 		var u: SimUnit = sorted[i]
 		u.order = {"kind": kind, "to": spots[i]}
 		u.guard = spots[i]
 		u.target_id = 0
-		_path_to(u, spots[i])
+		u.repaths = 0
+		if shared.size() >= 2 and u.pos.distance_to(center) < 12.0 and _clear_line(u.pos, shared[1], naval):
+			var p := shared.duplicate()
+			p[0] = u.pos
+			p[p.size() - 1] = spots[i]
+			_set_path(u, p)
+		else:
+			_path_to(u, spots[i])
 
 
 func _new_id() -> int:
 	_next_id += 1
 	return _next_id - 1
-
-
-# ---------------------------------------------------------------- network snapshots
-
-const UNIT_STRIDE := 12
-const SHOT_STRIDE := 8
-
-
-## Everything a client needs to draw the game, packed compactly.
-func encode_snapshot() -> Dictionary:
-	var u := PackedFloat32Array()
-	u.resize(units.size() * UNIT_STRIDE)
-	var i := 0
-	for x in units:
-		for v in [x.id, x.owner, UnitTypes.ORDER.find(x.type), x.pos.x, x.pos.y, x.hp, x.facing,
-				float(x.moving), x.swing, x.flash, x.carrier, x.last_hit_by]:
-			u[i] = v
-			i += 1
-	var s := PackedFloat32Array()
-	for x in shots:
-		s.append_array([x.id, x.from.x, x.from.y, x.last.x, x.last.y, x.t, x.dur, float(x.cannon)])
-	var z := []
-	for x in zones:
-		var q := []
-		for item in x.queue:
-			q.append([UnitTypes.ORDER.find(item.type), item.t])
-		z.append([x.owner, x.capturer, x.capture_alliance, x.progress, x.rally, q, x.sea_rally])
-	return {"time": time, "units": u, "shots": s, "zones": z, "gold": gold, "winner": winner}
-
-
-## Client side: make this mirror match the host's snapshot, emitting the same signals
-## the host's simulation would have, so views and UI work identically.
-func apply_snapshot(snap: Dictionary) -> void:
-	time = snap.time
-	gold = snap.gold
-	var seen := {}
-	var u: PackedFloat32Array = snap.units
-	for i in range(0, u.size(), UNIT_STRIDE):
-		var id := int(u[i])
-		seen[id] = true
-		var x: SimUnit = _by_id.get(id)
-		if x == null:
-			x = _add_unit(int(u[i + 1]), UnitTypes.ORDER[int(u[i + 2])], Vector2(u[i + 3], u[i + 4]), id)
-		x.pos = Vector2(u[i + 3], u[i + 4])
-		x.hp = u[i + 5]
-		x.facing = u[i + 6]
-		x.moving = u[i + 7] > 0.5
-		x.swing = u[i + 8]
-		x.flash = u[i + 9]
-		x.carrier = int(u[i + 10])
-		x.last_hit_by = int(u[i + 11])
-	for x in units:
-		x.cargo.clear()
-	for x in units:
-		if not seen.has(x.id):
-			x.hp = 0.0
-		elif x.carrier != 0 and _by_id.has(x.carrier):
-			_by_id[x.carrier].cargo.append(x.id)
-	_remove_dead()
-
-	shots.clear()
-	var s: PackedFloat32Array = snap.shots
-	for i in range(0, s.size(), SHOT_STRIDE):
-		shots.append({"id": int(s[i]), "from": Vector2(s[i + 1], s[i + 2]), "last": Vector2(s[i + 3], s[i + 4]), "t": s[i + 5], "dur": s[i + 6], "cannon": s[i + 7] > 0.5})
-
-	for i in zones.size():
-		var z := zones[i]
-		var d: Array = snap.zones[i]
-		var new_owner: int = d[0]
-		var new_progress: float = d[3]
-		if _got_snapshot and new_owner != z.owner:
-			zone_captured.emit(z, new_owner)
-		elif _got_snapshot and z.progress == 0.0 and new_progress > 0.0 and z.owner != NEUTRAL:
-			zone_under_attack.emit(z, d[1])
-		z.owner = new_owner
-		z.capturer = d[1]
-		z.capture_alliance = d[2]
-		z.progress = new_progress
-		z.rally = d[4]
-		z.sea_rally = d[6]
-		z.queue.clear()
-		for item in d[5]:
-			z.queue.append({"type": UnitTypes.ORDER[int(item[0])], "t": item[1]})
-
-	var w: int = snap.winner
-	if w != winner:
-		winner = w
-		if w != NO_WINNER:
-			game_over.emit(w)
-	_got_snapshot = true

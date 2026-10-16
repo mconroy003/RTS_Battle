@@ -7,6 +7,8 @@ extends Node3D
 ## Views interpolate between updates (sim ticks or snapshots) so movement stays smooth.
 
 const SNAPSHOT_EVERY := 2  # ticks per snapshot: 30 Hz sim -> 15 Hz network updates
+## Clients draw units this far in the past, between two received updates, to hide jitter.
+const INTERP_DELAY := 0.12
 
 var sim: Simulation
 var local_player := 0
@@ -32,6 +34,7 @@ var _accum := 0.0
 var _since_update := 0.0
 var _update_interval := Simulation.TICK
 var _tick_count := 0
+var _codec := SnapshotCodec.new()
 var _match_root: Node3D
 var _arrows := {}  # shot id -> Node3D
 var _rally_flag: Node3D
@@ -67,6 +70,8 @@ func _ready() -> void:
 	sim.zone_captured.connect(_on_zone_captured)
 	sim.zone_under_attack.connect(_on_zone_under_attack)
 	sim.bounty_earned.connect(_on_bounty)
+	sim.player_eliminated.connect(func(p: int) -> void:
+		toast("You are out of the game." if p == local_player else "%s is out of the game." % player_name(p)))
 	sim.game_over.connect(_on_game_over)
 	sim.setup(map, Net.sim_roster(), not is_client)
 	_update_ais()
@@ -120,23 +125,27 @@ func _tick() -> void:
 	for u in sim.units:
 		unit_views[u.id].end_tick(u)
 	_tick_count += 1
-	if Net.mode == Net.Mode.HOST and _tick_count % SNAPSHOT_EVERY == 0:
-		Net.broadcast_snapshot(sim.encode_snapshot())
+	if Net.mode == Net.Mode.HOST and _tick_count % SNAPSHOT_EVERY == 0 and multiplayer.get_peers().size() > 0:
+		Net.broadcast_snapshot(_codec.encode(sim))
 
 
-func _on_snapshot(snap: Dictionary) -> void:
-	for view in unit_views.values():
-		view.begin_tick()
-	sim.apply_snapshot(snap)
-	for u in sim.units:
-		unit_views[u.id].end_tick(u)
-	_since_update = 0.0
+func _on_snapshot(chunk: PackedByteArray) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	for id in SnapshotCodec.apply(sim, chunk):
+		var view: UnitView = unit_views.get(id)
+		var u := sim.get_unit(id)
+		if view != null and u != null:
+			view.push_sample(now, u.pos)
 
 
 func _render(alpha: float) -> void:
 	var t := Time.get_ticks_msec() / 1000.0
 	for u in sim.units:
-		unit_views[u.id].render(u, alpha, t, selected.has(u.id))
+		var view: UnitView = unit_views[u.id]
+		if is_client:
+			view.render_at(view.buffered_pos(t - INTERP_DELAY), u, t, selected.has(u.id))
+		else:
+			view.render(u, alpha, t, selected.has(u.id))
 	var base := training_base()
 	for zv in zone_views:
 		var z := sim.zones[zv.zone_id]

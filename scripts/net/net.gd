@@ -7,7 +7,7 @@ signal roster_changed
 signal join_failed(reason: String)
 signal disconnected(reason: String)
 signal command_received(cmd: Dictionary)  # host only
-signal snapshot_received(snap: Dictionary)  # clients only
+signal snapshot_received(chunk: PackedByteArray)  # clients only
 
 const DEFAULT_PORT := 7777
 const GAME_SCENE := "res://scenes/main.tscn"
@@ -136,10 +136,11 @@ func send_command(cmd: Dictionary) -> void:
 	_command.rpc_id(1, cmd)
 
 
-## Host: send the latest state to every client.
-func broadcast_snapshot(snap: Dictionary) -> void:
+## Host: send the latest state to every client, one packet per chunk.
+func broadcast_snapshot(chunks: Array[PackedByteArray]) -> void:
 	if mode == Mode.HOST and multiplayer.get_peers().size() > 0:
-		_snapshot.rpc(snap)
+		for chunk in chunks:
+			_snapshot.rpc(chunk)
 
 
 func back_to_menu() -> void:
@@ -208,9 +209,9 @@ func _command(cmd: Dictionary) -> void:
 	command_received.emit(cmd)
 
 
-@rpc("authority", "unreliable_ordered")
-func _snapshot(snap: Dictionary) -> void:
-	snapshot_received.emit(snap)
+@rpc("authority", "unreliable_ordered", "call_remote", 1)
+func _snapshot(chunk: PackedByteArray) -> void:
+	snapshot_received.emit(chunk)
 
 
 # ---------------------------------------------------------------- internals
