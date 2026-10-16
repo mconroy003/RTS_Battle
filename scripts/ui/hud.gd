@@ -30,6 +30,8 @@ var _help: PanelContainer
 var _toasts: VBoxContainer
 var _warning: Label
 var _selection: VBoxContainer
+var _group_row: HBoxContainer
+var _groups_key := ""
 var _commands: GridContainer
 var _command_title: Label
 var _menu: Control
@@ -125,8 +127,12 @@ func _build_bottom_bar(root: Control) -> void:
 	sel_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sel_panel.custom_minimum_size = Vector2(0, 186)
 	bar.add_child(sel_panel)
+	var sel_col := UiKit.vbox(6)
+	sel_panel.add_child(sel_col)
+	_group_row = UiKit.hbox(4)
+	sel_col.add_child(_group_row)
 	_selection = UiKit.vbox(6)
-	sel_panel.add_child(_selection)
+	sel_col.add_child(_selection)
 
 	var cmd_panel := UiKit.panel()
 	bar.add_child(cmd_panel)
@@ -173,7 +179,8 @@ func _build_help(root: Control) -> void:
 		"Loaded boat + right-click land: land the troops\n" +
 		"Country selected + right-click: set rally point\n" +
 		"Tab: next country   Ctrl+A: all units\n" +
-		"Ctrl+1-9: save group   1-9: recall group\n" +
+		"Ctrl+1-9: save control group   Shift+1-9: add to it\n" +
+		"1-9: select group   tap twice: jump camera to it\n" +
 		"Scroll: zoom   Arrows / screen edges: pan\n" +
 		"Esc: deselect / menu   F2: scores   F10: menu", 13, UiKit.MUTED))
 
@@ -265,6 +272,7 @@ func refresh() -> void:
 		_update_live_bars()
 		return
 	_timer = 0.1
+	_refresh_groups()
 	_refresh_selection()
 	_refresh_commands()
 	_update_live_bars()
@@ -296,6 +304,40 @@ func _update_live_bars() -> void:
 		if base != null and not base.queue.is_empty():
 			var item: Dictionary = base.queue[0]
 			_queue_bar.value = item.t / UnitTypes.get_stats(item.type).time
+
+
+# ---------------------------------------------------------------- control groups
+
+## One small button per control group: click selects it, a quick second click jumps there.
+func _refresh_groups() -> void:
+	var key := ""
+	for n in range(1, 10):
+		if game.groups.has(n):
+			key += "%d:%d," % [n, game.group_members(n).size()]
+	if key == _groups_key:
+		return
+	_groups_key = key
+	for c in _group_row.get_children():
+		c.queue_free()
+	if key.is_empty():
+		_group_row.add_child(UiKit.label("Ctrl+1-9 saves the selection as a control group.", 12, UiKit.MUTED))
+		return
+	for n in range(1, 10):
+		if not game.groups.has(n):
+			continue
+		var members := game.group_members(n)
+		var b := Button.new()
+		b.text = "%d · %d" % [n, members.size()]
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_size_override("font_size", 13)
+		b.custom_minimum_size = Vector2(76, 30)
+		var first: SimUnit = game.sim.get_unit(members[0])
+		if first != null:
+			b.icon = game.portraits.get_portrait(first.type, first.owner)
+			b.expand_icon = true
+		b.tooltip_text = "Group %d (%d units)\nClick or press %d: select\nDouble-click or tap %d twice: jump camera there" % [n, members.size(), n, n]
+		b.pressed.connect(game.recall_group.bind(n))
+		_group_row.add_child(b)
 
 
 # ---------------------------------------------------------------- selection panel

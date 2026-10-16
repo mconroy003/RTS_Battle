@@ -203,6 +203,21 @@ func _screenshot_step(game: Game) -> void:
 		west.progress = 0.6
 		game.camera.look_at_point(west.pos + Vector2(0, -10), 110.0)
 		game._render(1.0)
+	if _frames == 160 and _args.size() > 3 and _args[3] == "groups":
+		game.save_group(1)
+		var some: Array = mine.call().slice(0, 4)
+		game.select_units(some, false)
+		game.save_group(2)
+		game.camera.look_at_point(Vector2(200, 120))
+		game.recall_group(1)
+		game.recall_group(1)  # double tap
+		var center := Vector2.ZERO
+		for id in game.group_members(1):
+			center += game.sim.get_unit(id).pos
+		center /= game.group_members(1).size()
+		print("group 1: %d units, camera at %s, group centre %s" % [game.group_members(1).size(), game.camera.focus, center])
+		game.add_selection_to_group(2)
+		print("group 2 after re-adding: %d units (no duplicates)" % game.group_members(2).size())
 	if _frames == 190 and _args.size() > 3 and _args[3] == "country":
 		game.focus_base(game.training_base().id)
 	if _frames == 190 and _args.size() > 3 and _args[3] == "end":

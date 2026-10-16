@@ -6,7 +6,8 @@ extends Node
 ##   Right click your boat with troops selected: board it
 ##   Right click land with a loaded boat selected: sail there and land the troops
 ##   A then click: attack-move     Ctrl+A: select army     Tab: next base
-##   Q W E R T: train troops, Z X: train boats (ports only)     Ctrl+1-9 / 1-9: groups
+##   Q W E R T: train troops, Z X: train boats (ports only)
+##   Ctrl+1-9: save control group   Shift+1-9: add to it   1-9: select it (tap twice: jump camera)
 
 const DRAG_THRESHOLD := 8.0
 const TRAIN_KEYS := {KEY_Q: "infantry", KEY_W: "ranged", KEY_E: "heavy", KEY_R: "healer", KEY_T: "hero", KEY_Z: "sloop", KEY_X: "galleon"}
@@ -60,11 +61,14 @@ func _key(k: InputEventKey) -> void:
 	var code := k.keycode
 	if k.ctrl_pressed and code == KEY_A:
 		game.select_units(game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id), false)
-	elif k.ctrl_pressed and code >= KEY_1 and code <= KEY_9:
-		game.groups[code] = game.selected.keys()
-		game.toast("Group %d saved" % (code - KEY_0))
-	elif code >= KEY_1 and code <= KEY_9 and game.groups.has(code):
-		game.select_units(game.groups[code], false)
+	elif code >= KEY_1 and code <= KEY_9:
+		var n := code - KEY_0
+		if k.ctrl_pressed:
+			game.save_group(n)
+		elif k.shift_pressed:
+			game.add_selection_to_group(n)
+		else:
+			game.recall_group(n)  # double-tap to centre the camera on it
 	elif code == KEY_A and not game.selected.is_empty():
 		game.attack_move_armed = true
 	elif code == KEY_S and not game.selected.is_empty():

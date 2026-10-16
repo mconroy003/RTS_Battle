@@ -22,7 +22,10 @@ var zone_views: Array[ZoneView] = []
 
 ## Local selection state (never part of the simulation).
 var selected := {}  # unit id -> true
-var groups := {}  # key code -> [unit ids]
+var groups := {}  # group number 1-9 -> [unit ids]
+const DOUBLE_TAP := 0.35  # seconds between taps of a group key to jump the camera there
+var _last_group := 0
+var _last_group_time := -10.0
 var training_base_id := 0
 var base_focused := false
 var attack_move_armed := false
@@ -223,6 +226,63 @@ func select_units(ids: Array, additive: bool) -> void:
 			selected[id] = true
 	if not selected.is_empty():
 		base_focused = false
+
+
+# ---------------------------------------------------------------- control groups
+
+func save_group(n: int) -> void:
+	if selected.is_empty():
+		groups.erase(n)
+		toast("Group %d cleared" % n)
+	else:
+		groups[n] = selected.keys()
+		toast("Group %d: %d units" % [n, selected.size()])
+
+
+func add_selection_to_group(n: int) -> void:
+	var members := group_members(n)
+	for id in selected:
+		if not members.has(id):
+			members.append(id)
+	if not members.is_empty():
+		groups[n] = members
+
+
+## Select group `n`; tapping the same number twice quickly also centres the camera on it.
+func recall_group(n: int) -> void:
+	var members := group_members(n)
+	if members.is_empty():
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	if _last_group == n and now - _last_group_time < DOUBLE_TAP:
+		center_on_group(n)
+	_last_group = n
+	_last_group_time = now
+	select_units(members, false)
+
+
+## Living, on-the-map members of group `n` (the group forgets units that died).
+func group_members(n: int) -> Array:
+	var alive := []
+	for id in groups.get(n, []):
+		var u := sim.get_unit(id)
+		if u != null:
+			alive.append(id)
+	if alive.is_empty():
+		groups.erase(n)
+	else:
+		groups[n] = alive
+	return alive
+
+
+func center_on_group(n: int) -> void:
+	var members := group_members(n)
+	if members.is_empty():
+		return
+	var center := Vector2.ZERO
+	for id in members:
+		center += sim.get_unit(id).pos
+	camera.look_at_point(center / members.size())
 
 
 func stop_selected() -> void:
