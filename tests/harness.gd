@@ -110,6 +110,13 @@ func _screenshot_step(game: Game) -> void:
 		game.request_train("infantry")
 		game.request_train("ranged")
 		game.select_units(mine.call(), false)
+	if _frames == 199 and _args.size() > 3 and _args[3] == "capture":
+		var west := game.sim.zones[1]
+		west.capturer = game.local_player
+		west.capture_alliance = game.sim.alliance_of(game.local_player)
+		west.progress = 0.6
+		game.camera.look_at_point(west.pos + Vector2(0, -10), 110.0)
+		game._render(1.0)
 	if _frames == 190 and _args.size() > 3 and _args[3] == "overview":
 		game.camera.look_at_point(game.sim.map_size / 2.0 + Vector2(0, 8), RtsCamera.MAX_DISTANCE)
 	if _frames == 200:

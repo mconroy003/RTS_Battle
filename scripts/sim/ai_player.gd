@@ -99,9 +99,10 @@ func _pick_target(wave: Array[SimUnit]) -> SimZone:
 		if not _can_walk_to(z, center):
 			continue
 		var defenders := 0
-		for u in sim.units:
-			if u.pos.distance_to(z.pos) < z.radius + 8.0 and sim.are_enemies(player, u.owner) and not u.naval:
-				defenders += 1
+		var presence := sim.presence_in(z)
+		for al in presence:
+			if al == Simulation.NEUTRAL or al != mine:
+				defenders += presence[al]
 		if defenders * 1.3 + 2 > wave.size():
 			continue  # too strong for us right now
 		var score := z.value * 10.0 - center.distance_to(z.pos) * 0.15 - defenders * 2.0

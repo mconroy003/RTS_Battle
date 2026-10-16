@@ -10,7 +10,7 @@ const CELL := 2.0  # terrain mesh resolution (the map grid itself is finer)
 const SKY := Color("a9c4d6")
 const WATER_Y := -0.4
 const SEA_FLOOR := -2.4
-const BORDER_WIDTH := 0.35
+const BORDER_WIDTH := 0.6
 
 
 static func build(root: Node3D, map: MapDef) -> void:
@@ -191,7 +191,7 @@ static func _borders(root: Node3D, map: MapDef) -> void:
 	var borders := MeshInstance3D.new()
 	borders.name = "Borders"
 	borders.mesh = st.commit()
-	borders.material_override = Palette.flat(Color("3b2f22"), 0.55)
+	borders.material_override = Palette.flat(Color("2b2118"), 0.8)
 	borders.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(borders)
 

@@ -22,12 +22,15 @@ func _draw() -> void:
 	var cam := game.camera
 	var font := get_theme_default_font()
 	for z in game.sim.zones:
-		var p := Vector3(z.pos.x, 0, z.pos.y + z.radius + 1.2)
+		var p := Vector3(z.pos.x, 0, z.pos.y + 4.5)
 		if cam.is_position_behind(p):
 			continue
 		var s := cam.unproject_position(p)
 		_text_centered(font, s, z.name.to_upper(), 15, Color.WHITE)
 		_text_centered(font, s + Vector2(0, 16), "+%.1f gold/s" % z.value, 12, Palette.GOLD)
+		if z.progress > 0.0 and z.capturer >= 0:
+			var who := "You are" if z.capturer == game.local_player else "%s is" % game.player_name(z.capturer)
+			_text_centered(font, s + Vector2(0, 32), "%s capturing · %d%%" % [who, int(z.progress * 100)], 13, Palette.player_color(z.capturer, "light"))
 
 	for u in game.sim.units:
 		var hp_max: float = u.stats.hp

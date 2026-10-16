@@ -100,7 +100,7 @@ static func from_layout(layout: Node) -> MapDef:
 					starts_by_slot[piece.start_slot] = starts_by_slot.get(piece.start_slot, []) + [m.zones.size()]
 				m.zones.append({
 					"name": str(piece.name), "continent": cont, "pos": Vector2(xf.origin.x, xf.origin.z),
-					"tier": tier, "radius": 7.0 if tier == 3 else 6.0, "value": TIERS[tier].value,
+					"tier": tier, "radius": 4.0, "value": TIERS[tier].value,
 					"port": piece.has_port, "port_pos": Vector2.ZERO, "port_ok": false, "slot": piece.start_slot,
 				})
 		cont += 1
@@ -142,8 +142,8 @@ func validate() -> PackedStringArray:
 		if z.port and not z.port_ok:
 			out.append("%s has a port but no open water within %d units of its capital." % [z.name, PORT_SEARCH])
 		for j in range(i + 1, zones.size()):
-			if z.pos.distance_to(zones[j].pos) < z.radius + zones[j].radius:
-				out.append("%s and %s are so close their capture circles overlap." % [z.name, zones[j].name])
+			if z.pos.distance_to(zones[j].pos) < 10.0:
+				out.append("%s and %s have their capitals very close together." % [z.name, zones[j].name])
 	return out
 
 

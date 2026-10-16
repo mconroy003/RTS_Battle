@@ -118,6 +118,24 @@ func _test_neutral_guards_and_capture() -> void:
 	_run(sim, 30.0)
 	_check(west.owner == 0, "blue captures Westmarch once it's cleared")
 	_check(is_equal_approx(sim.income(0), Simulation.BASE_INCOME + sim.zones[HIGHWOLD].value + west.value), "income is the sum of country values")
+	# Capture is by border: a lone unit deep inside the country, far from the capital, counts.
+	sim = _duel()
+	var fen := sim.zones[2]
+	_kill_guards(sim, 2)
+	var spot := fen.pos
+	for y in sim.map.rows:
+		for x in sim.map.cols:
+			var p := sim.map.cell_center(Vector2i(x, y))
+			if sim.map.country_at(p) == 2 and p.distance_to(fen.pos) > spot.distance_to(fen.pos) and sim.map.country_at(p + Vector2(2, 2)) == 2:
+				spot = p
+	var scout: SimUnit = sim.units_of(0)[0]
+	scout.pos = spot
+	sim._go_idle(scout)
+	_run(sim, 1.0)
+	_check(fen.progress > 0.0 and spot.distance_to(fen.pos) > 15.0, "a unit inside the border (%.0f from the capital) starts capturing" % spot.distance_to(fen.pos))
+	_run(sim, sim.capture_time_of(fen))
+	_check(fen.owner == 0, "and captures it without visiting the capital")
+	_check(sim.capture_time_of(sim.zones[9]) > sim.capture_time_of(fen), "The Crown takes longer to capture")
 
 
 func _test_training_and_rally() -> void:

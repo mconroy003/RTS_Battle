@@ -93,8 +93,6 @@ func _draw_countries(map: MapDef) -> void:
 		tint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_preview.add_child(tint)
 
-		var ring := Palette.part(_preview, Palette.ring(z.radius - 0.3, z.radius, 48), Palette.flat(Color.WHITE, 0.8), Vector3(z.pos.x, 0.2, z.pos.y), Vector3.ZERO, false)
-		ring.scale.y = 0.2
 		var lines := [z.name, "+%.1f gold/s · tier %d" % [z.value, z.tier]]
 		var seat := map.all_starts.find(i)
 		if seat >= 0:

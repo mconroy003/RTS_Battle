@@ -19,7 +19,8 @@ signal game_over(winning_alliance: int)
 const TICK := 1.0 / 30.0
 const NEUTRAL := -1
 const NO_WINNER := -99
-const CAPTURE_TIME := 6.0
+## Seconds to capture an outer country with one unit; each tier above adds a quarter.
+const CAPTURE_TIME := 8.0
 const AGGRO_RANGE := 9.0
 const LEASH_RANGE := 15.0
 const POP_CAP := 50
@@ -714,24 +715,32 @@ func _separate() -> void:
 
 # ---------------------------------------------------------------- territory
 
+## Capture works by border: land units anywhere inside a country count toward it.
 func _update_zones(dt: float) -> void:
+	var by_zone := {}  # zone id -> [counts by alliance, counts by player]
+	for u in units:
+		if u.naval or not u.is_deployed():
+			continue
+		var c := map.country_at(u.pos)
+		if c < 0:
+			continue
+		if not by_zone.has(c):
+			by_zone[c] = [{}, {}]
+		var al := alliance_of(u.owner) if u.owner != NEUTRAL else NEUTRAL
+		by_zone[c][0][al] = by_zone[c][0].get(al, 0) + 1
+		by_zone[c][1][u.owner] = by_zone[c][1].get(u.owner, 0) + 1
 	for z in zones:
-		# Count land units at the capital by alliance; remember each alliance's strongest player.
-		var counts := {}
-		var per_player := {}
-		for u: SimUnit in _nearby(z.pos, z.radius):
-			if u.naval or u.pos.distance_to(z.pos) > z.radius:
-				continue
-			var al := alliance_of(u.owner) if u.owner != NEUTRAL else NEUTRAL
-			counts[al] = counts.get(al, 0) + 1
-			per_player[u.owner] = per_player.get(u.owner, 0) + 1
+		var tallies: Array = by_zone.get(z.id, [{}, {}])
+		var counts: Dictionary = tallies[0]
+		var per_player: Dictionary = tallies[1]
+		var capture_time := capture_time_of(z)
 		var owner_al := alliance_of(z.owner) if z.owner != NEUTRAL else NEUTRAL
 		if counts.size() == 1:
 			var al: int = counts.keys()[0]
 			if al != NEUTRAL and al != owner_al:
 				if z.capture_alliance != NEUTRAL and z.capture_alliance != al:
 					# Another side had progress here: drain it first.
-					z.progress -= dt / CAPTURE_TIME * 1.5
+					z.progress -= dt / capture_time * 1.5
 					if z.progress <= 0.0:
 						z.progress = 0.0
 						z.capture_alliance = NEUTRAL
@@ -742,16 +751,30 @@ func _update_zones(dt: float) -> void:
 					z.capture_alliance = al
 					z.capturer = lead
 					var n: int = counts[al]
-					z.progress += dt / CAPTURE_TIME * minf(2.0, 1.0 + 0.15 * (n - 1))
+					z.progress += dt / capture_time * minf(2.0, 1.0 + 0.15 * (n - 1))
 					if z.progress >= 1.0:
 						_capture(z, lead)
 				continue
 		# Empty, or only defenders present: progress decays. Contested: frozen.
 		if counts.is_empty() or (counts.size() == 1 and (counts.has(owner_al) or counts.has(NEUTRAL))):
-			z.progress = maxf(0.0, z.progress - dt / CAPTURE_TIME * 0.75)
+			z.progress = maxf(0.0, z.progress - dt / capture_time * 0.75)
 			if z.progress == 0.0:
 				z.capture_alliance = NEUTRAL
 				z.capturer = NEUTRAL
+
+
+func capture_time_of(z: SimZone) -> float:
+	return CAPTURE_TIME * (1.0 + 0.25 * (z.tier - 1))
+
+
+## Units of each side inside a country's borders: {alliance (or NEUTRAL): count}.
+func presence_in(zone: SimZone) -> Dictionary:
+	var counts := {}
+	for u in units:
+		if not u.naval and u.is_deployed() and map.country_at(u.pos) == zone.id:
+			var al := alliance_of(u.owner) if u.owner != NEUTRAL else NEUTRAL
+			counts[al] = counts.get(al, 0) + 1
+	return counts
 
 
 func _strongest_player(per_player: Dictionary, al: int) -> int:
