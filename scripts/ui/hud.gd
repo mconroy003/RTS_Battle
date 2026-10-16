@@ -42,6 +42,9 @@ var _end_title: Label
 var _end_table: GridContainer
 var _end_time: Label
 var _again_btn: Button
+var _watch_btn: Button
+var _end_note: Label
+var _spectating: PanelContainer
 var _selection_key := ""
 var _commands_key := ""
 var _bars := []  # [ProgressBar, unit id] for live health bars in the selection panel
@@ -240,6 +243,10 @@ func _build_end_screen(root: Control) -> void:
 	_end_title = UiKit.title("Victory", 52)
 	_end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(_end_title)
+	_end_note = UiKit.label("", 16)
+	_end_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_end_note.autowrap_mode = TextServer.AUTOWRAP_WORD
+	col.add_child(_end_note)
 	_end_time = UiKit.label("", 15, UiKit.MUTED)
 	_end_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(_end_time)
@@ -251,9 +258,23 @@ func _build_end_screen(root: Control) -> void:
 	var buttons := UiKit.hbox(10)
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	col.add_child(buttons)
+	_watch_btn = UiKit.button("Keep watching", game.spectate, 180)
+	buttons.add_child(_watch_btn)
 	_again_btn = UiKit.button("Play again", game.play_again, 180)
 	buttons.add_child(_again_btn)
 	buttons.add_child(UiKit.button("Main menu", game.leave_match, 180))
+
+	# Banner shown while watching a match you've been knocked out of.
+	_spectating = UiKit.panel()
+	_spectating.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 70)
+	_spectating.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_spectating.visible = false
+	root.add_child(_spectating)
+	var row := UiKit.hbox(12)
+	_spectating.add_child(row)
+	row.add_child(UiKit.title("Spectating", 18))
+	row.add_child(UiKit.label("You've been defeated. The battle goes on.", 14, UiKit.MUTED))
+	row.add_child(UiKit.button("Leave game", game.leave_match))
 
 
 # ---------------------------------------------------------------- per-frame updates
@@ -346,7 +367,7 @@ func _refresh_selection() -> void:
 	var ids: Array = game.selected.keys()
 	ids.sort()
 	var base := game.training_base()
-	var key := "%s|%s|%s" % [ids, base.id if base != null else -1, game.base_focused]
+	var key := "%s|%s|%s|%s" % [ids, base.id if base != null else -1, game.base_focused, game.spectating]
 	if base != null:
 		key += "|%s|%d" % [base.queue.map(func(q: Dictionary) -> String: return q.type), base.owner]
 	if key == _selection_key:
@@ -356,7 +377,9 @@ func _refresh_selection() -> void:
 		c.queue_free()
 	_bars.clear()
 	_queue_bar = null
-	if ids.size() == 1:
+	if game.spectating:
+		_selection.add_child(UiKit.label("You're watching the rest of the battle. Pan around or use the minimap to follow the fighting.", 15, UiKit.MUTED))
+	elif ids.size() == 1:
 		_unit_card(game.sim.get_unit(ids[0]))
 	elif ids.size() > 1:
 		_group_card(ids)
@@ -467,11 +490,15 @@ func _refresh_commands() -> void:
 	var units_mode := not game.selected.is_empty()
 	var base := game.training_base()
 	var key := "units" if units_mode else "train|%s|%s" % [base.has_port if base != null else "none", base.id if base != null else -1]
+	if game.spectating or (base == null and not units_mode and game.sim.units_of(game.local_player).is_empty()):
+		key = "none"
 	if key != _commands_key:
 		_commands_key = key
 		for c in _commands.get_children():
 			c.queue_free()
-		if units_mode:
+		if key == "none":
+			_command_title.text = "SPECTATING" if game.spectating else ""
+		elif units_mode:
 			_command_title.text = "COMMANDS"
 			_commands.add_child(_command_button("Attack\nmove", "A", "Move, fighting anything on the way.", func() -> void: game.attack_move_armed = true))
 			_commands.add_child(_command_button("Stop", "S", "Stop and hold position.", game.stop_selected))
@@ -580,6 +607,36 @@ func toast(text: String) -> void:
 func show_end(won: bool, can_replay: bool) -> void:
 	_end_title.text = "Victory" if won else "Defeat"
 	_end_title.add_theme_color_override("font_color", UiKit.GOLD if won else UiKit.DANGER)
+	_end_note.visible = game.spectating
+	_end_note.text = "Your side won the war." if won else "The battle is over."
+	_watch_btn.visible = false
+	_spectating.visible = false
+	_fill_stats()
+	_again_btn.visible = can_replay
+	_end_screen.visible = true
+
+
+## You're out, but the match goes on: offer to keep watching or leave.
+func show_defeated(allies_fighting: bool) -> void:
+	_end_title.text = "Defeated"
+	_end_title.add_theme_color_override("font_color", UiKit.DANGER)
+	var lines := ["Your allies fight on without you." if allies_fighting else "Your army has fallen, but the battle goes on."]
+	if Net.mode == Net.Mode.HOST:
+		lines.append("You're hosting: leaving ends the game for everyone. Keep watching to let them finish.")
+	_end_note.text = "\n".join(lines)
+	_end_note.visible = true
+	_watch_btn.visible = true
+	_again_btn.visible = false
+	_fill_stats()
+	_end_screen.visible = true
+
+
+func show_spectating() -> void:
+	_end_screen.visible = false
+	_spectating.visible = true
+
+
+func _fill_stats() -> void:
 	var minutes := int(game.sim.time) / 60
 	_end_time.text = "Game length %d:%02d" % [minutes, int(game.sim.time) % 60]
 	for c in _end_table.get_children():
@@ -598,5 +655,3 @@ func show_end(won: bool, can_replay: bool) -> void:
 		_end_table.add_child(name_row)
 		for v in [game.sim.zones_of(slot).size(), st.get("trained", 0), st.get("kills", 0), st.get("lost", 0), st.get("kill_gold", 0)]:
 			_end_table.add_child(UiKit.label(str(v), 15))
-	_again_btn.visible = can_replay
-	_end_screen.visible = true

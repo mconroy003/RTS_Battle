@@ -37,6 +37,9 @@ var stats := {}
 var portraits: Portraits
 ## Offline games pause while the menu is open.
 var paused := false
+## Knocked out but still watching the match.
+var spectating := false
+var _defeat_shown := false
 
 var _pending: Array[Dictionary] = []
 var _accum := 0.0
@@ -170,6 +173,7 @@ func _on_snapshot(chunk: PackedByteArray) -> void:
 
 func _render(alpha: float) -> void:
 	var t := Time.get_ticks_msec() / 1000.0
+	_check_defeat()
 	Audio.listener_focus = camera.focus
 	Audio.listener_zoom = camera.distance
 	for u in sim.units:
@@ -384,6 +388,28 @@ func _on_bounty(player: int, amount: int, at: Vector2) -> void:
 	if player == local_player:
 		floating_text.append({"pos": at, "text": "+%d" % amount, "t": 0.0})
 		Audio.play("coins", at)
+
+
+## You have no countries and no units left, but other sides are still fighting.
+func _check_defeat() -> void:
+	if _defeat_shown or sim.winner != Simulation.NO_WINNER or sim.time < 2.0:
+		return
+	if not sim.zones_of(local_player).is_empty() or not sim.units_of(local_player).is_empty():
+		return
+	_defeat_shown = true
+	clear_selection()
+	attack_move_armed = false
+	var allies := false
+	for p in sim.players:
+		if p != local_player and not sim.are_enemies(p, local_player) and (not sim.zones_of(p).is_empty() or not sim.units_of(p).is_empty()):
+			allies = true
+	Audio.play("death")
+	hud.show_defeated(allies)
+
+
+func spectate() -> void:
+	spectating = true
+	hud.show_spectating()
 
 
 func _on_game_over(winning_alliance: int) -> void:

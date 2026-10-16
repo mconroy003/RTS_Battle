@@ -197,7 +197,7 @@ func _screenshot_step(game: Game) -> void:
 			game.sim._add_unit(game.local_player, "sloop", game.sim.nearest_navigable(home.port_pos + Vector2(6, 2), true))
 		game.select_units(mine.call(), false)
 		game.issue({"type": "move", "units": game.selected.keys(), "to": home.pos.lerp(game.sim.map_size / 2.0, 0.15)})
-	if _frames == 150:
+	if _frames == 150 and game.training_base() != null:
 		game.focus_base(game.training_base().id)
 		game.request_train("infantry")
 		game.request_train("ranged")
@@ -224,6 +224,15 @@ func _screenshot_step(game: Game) -> void:
 		print("group 1: %d units, camera at %s, group centre %s" % [game.group_members(1).size(), game.camera.focus, center])
 		game.add_selection_to_group(2)
 		print("group 2 after re-adding: %d units (no duplicates)" % game.group_members(2).size())
+	if _frames == 120 and _args.size() > 3 and _args[3] in ["defeat", "spectate"]:
+		# Lose everything while the computer players fight on.
+		for u in game.sim.units_of(game.local_player):
+			u.hp = 0.0
+		game.sim._remove_dead()
+		for z in game.sim.zones_of(game.local_player):
+			z.owner = Simulation.NEUTRAL
+	if _frames == 170 and _args.size() > 3 and _args[3] == "spectate":
+		game.spectate()
 	if _frames == 190 and _args.size() > 3 and _args[3] == "country":
 		game.focus_base(game.training_base().id)
 	if _frames == 190 and _args.size() > 3 and _args[3] == "end":
