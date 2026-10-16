@@ -16,6 +16,73 @@ const CLOTH := Color("e9e1cc")
 const TROUSERS := Color("4a4038")
 const GOLD := Color("e6b64c")
 
+## Imported characters (KayKit Adventurers, CC0). For each unit type: the model, which of
+## its built-in weapon meshes to show (all others are hidden), the cape to paint in the
+## team colour, and the animations to use.
+const ASSET_DIR := "res://assets/kaykit/adventurers/"
+const ASSETS := {
+	"infantry": {"model": "Knight", "show": ["1H_Sword", "Round_Shield", "Knight_Helmet"], "cape": "Knight_Cape",
+		"idle": "Idle", "move": "Running_A", "attack": "1H_Melee_Attack_Chop", "scale": 0.8},
+	"heavy": {"model": "Barbarian", "show": ["2H_Axe", "Barbarian_Hat"], "cape": "Barbarian_Cape",
+		"idle": "2H_Melee_Idle", "move": "Walking_A", "attack": "2H_Melee_Attack_Chop", "scale": 0.95},
+	"ranged": {"model": "Rogue_Hooded", "show": ["2H_Crossbow"], "cape": "Rogue_Cape",
+		"idle": "Idle", "move": "Running_A", "attack": "2H_Ranged_Shoot", "scale": 0.78},
+	"healer": {"model": "Mage", "show": ["2H_Staff", "Mage_Hat"], "cape": "Mage_Cape",
+		"idle": "Idle", "move": "Walking_A", "attack": "Spellcast_Shoot", "scale": 0.78},
+	"hero": {"model": "Knight", "show": ["2H_Sword", "Knight_Helmet"], "cape": "Knight_Cape",
+		"idle": "2H_Melee_Idle", "move": "Running_A", "attack": "2H_Melee_Attack_Slice", "scale": 0.95},
+}
+## Imported ships (Kenney Pirate Kit, CC0): model, size, and which parts fly the team colour.
+const SHIPS := {
+	"sloop": {"path": "res://assets/kenney/ships/ship-small.glb", "scale": 0.42, "team": ["flag-a", "flag-b"]},
+	"galleon": {"path": "res://assets/kenney/ships/ship-large.glb", "scale": 0.42, "team": ["flag-a", "flag-b", "flag-c"]},
+}
+const ASSET_ATTACHMENTS := ["handslot_l", "handslot_r", "head", "chest"]
+
+
+## Instance the imported character for `type` under `body`, with the team-coloured cape.
+## Returns {"kind": "asset", "anim": AnimationPlayer, "def": {...}} or {} if none exists.
+static func build_asset(body: Node3D, type: String, team: int) -> Dictionary:
+	if SHIPS.has(type):
+		return _build_ship(body, type, team)
+	if not ASSETS.has(type):
+		return {}
+	var def: Dictionary = ASSETS[type]
+	var scene := load(ASSET_DIR + def.model + ".glb") as PackedScene
+	if scene == null:
+		return {}
+	var model := scene.instantiate() as Node3D
+	model.scale = Vector3.ONE * def.scale
+	body.add_child(model)
+	for slot_name in ASSET_ATTACHMENTS:
+		for slot in model.find_children(slot_name, "BoneAttachment3D", true, false):
+			for item in slot.get_children():
+				item.visible = def.show.has(str(item.name))
+	for cape in model.find_children(def.cape, "MeshInstance3D", true, false):
+		(cape as MeshInstance3D).material_override = Palette.mat(Palette.player_color(team))
+	var anim := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	for loop_name in [def.idle, def.move]:
+		if anim.has_animation(loop_name):
+			anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
+	anim.play(def.idle)
+	return {"kind": "asset", "anim": anim, "def": def}
+
+
+static func _build_ship(body: Node3D, type: String, team: int) -> Dictionary:
+	var def: Dictionary = SHIPS[type]
+	var scene := load(def.path) as PackedScene
+	if scene == null:
+		return {}
+	var ship := scene.instantiate() as Node3D
+	ship.scale = Vector3.ONE * def.scale
+	ship.position.y = -0.25
+	body.add_child(ship)
+	for part_name in def.team:
+		for part in ship.find_children(part_name, "MeshInstance3D", true, false):
+			(part as MeshInstance3D).material_override = Palette.mat(Palette.player_color(team))
+	return {"kind": "boat"}
+
+
 ## Rig proportions (unit height is about 2 before per-type scaling).
 const HIP_Y := 0.95
 const SHOULDER := Vector3(0.36, 0.6, 0.0)

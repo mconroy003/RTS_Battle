@@ -140,6 +140,8 @@ func _on_snapshot(chunk: PackedByteArray) -> void:
 
 func _render(alpha: float) -> void:
 	var t := Time.get_ticks_msec() / 1000.0
+	Audio.listener_focus = camera.focus
+	Audio.listener_zoom = camera.distance
 	for u in sim.units:
 		var view: UnitView = unit_views[u.id]
 		if is_client:
@@ -181,6 +183,8 @@ func issue(cmd: Dictionary) -> void:
 func request_train(type: String) -> void:
 	var base := training_base()
 	if base != null:
+		if sim.can_train(local_player, type, base):
+			Audio.play("train")
 		issue({"type": "train", "unit_type": type, "zone": base.id})
 
 
@@ -269,6 +273,7 @@ func _on_unit_died(u: SimUnit) -> void:
 
 
 func _on_zone_captured(z: SimZone, player: int) -> void:
+	Audio.play("capture", z.pos if player != local_player else null)
 	FxRing.spawn(_match_root, z.pos, Palette.player_color(player, "light"), z.radius, 1.2)
 	if player == local_player:
 		toast("You captured %s" % z.name)
@@ -286,6 +291,7 @@ func _on_zone_under_attack(z: SimZone, _attacker: int) -> void:
 func _on_bounty(player: int, amount: int, at: Vector2) -> void:
 	if player == local_player:
 		floating_text.append({"pos": at, "text": "+%d" % amount, "t": 0.0})
+		Audio.play("coins", at)
 
 
 func _on_game_over(winning_alliance: int) -> void:
@@ -334,6 +340,7 @@ func _impact(kind: String, at: Vector3) -> void:
 	match kind:
 		"heal":
 			Effects.heal(_match_root, Vector3(at.x, 0.0, at.z))
+			Audio.play("heal", Vector2(at.x, at.z))
 		"cannon":
 			if sim.map.is_sea(Vector2(at.x, at.z)):
 				Effects.splash(_match_root, at, 1.2)

@@ -20,6 +20,30 @@ func _ready() -> void:
 	_slider(col, "Camera pan speed", 0.3, 2.5, 0.1, Settings.pan_speed,
 		func(v: float) -> String: return "%.1fx" % v,
 		func(v: float) -> void: Settings.pan_speed = v)
+	_slider(col, "Sound effects", 0.0, 1.0, 0.05, Settings.sfx_volume,
+		func(v: float) -> String: return "Off" if v == 0 else "%d%%" % int(v * 100),
+		func(v: float) -> void: Settings.sfx_volume = v)
+	_slider(col, "Music", 0.0, 1.0, 0.05, Settings.music_volume,
+		func(v: float) -> String: return "Off" if v == 0 else "%d%%" % int(v * 100),
+		func(v: float) -> void:
+			Settings.music_volume = v
+			Audio.apply_music_volume())
+	var styles := ["kaykit", "classic"]
+	var style_row := UiKit.hbox()
+	col.add_child(style_row)
+	var style_label := UiKit.label("Unit models", 15)
+	style_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	style_row.add_child(style_label)
+	var style := OptionButton.new()
+	style.add_item("Animated (KayKit)")
+	style.add_item("Classic blocks")
+	style.select(styles.find(Settings.unit_models))
+	style.focus_mode = Control.FOCUS_NONE
+	style.item_selected.connect(func(i: int) -> void:
+		Settings.unit_models = styles[i]
+		Settings.save())
+	style_row.add_child(style)
+	col.add_child(UiKit.label("Unit model changes apply to newly trained units and the next game.", 12, UiKit.MUTED))
 	col.add_child(UiKit.button("Close", func() -> void: closed.emit()))
 
 

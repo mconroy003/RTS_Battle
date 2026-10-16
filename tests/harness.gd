@@ -20,6 +20,7 @@ func _ready() -> void:
 	_mode = _args[0] if _args.size() > 0 else "screenshot"
 	Settings.load_settings()
 	Settings.edge_pan_pixels = 0.0  # the test window's mouse must not scroll the camera
+	Settings.unit_models = "classic" if _args.has("classic") else "kaykit"
 	_detach.call_deferred()
 	get_tree().create_timer(30.0).timeout.connect(func() -> void:
 		print("[%s] TIMEOUT roster=%s" % [_mode, Net.roster])
@@ -152,6 +153,8 @@ func _screenshot_step(game: Game) -> void:
 		west.progress = 0.6
 		game.camera.look_at_point(west.pos + Vector2(0, -10), 110.0)
 		game._render(1.0)
+	if _frames == 190 and _args.size() > 3 and _args[3] == "castle":
+		game.camera.look_at_point(game.sim.zones[0].pos + Vector2(0, 5), 30.0)
 	if _frames == 190 and _args.size() > 3 and _args[3] == "overview":
 		game.camera.look_at_point(game.sim.map_size / 2.0 + Vector2(0, 8), RtsCamera.MAX_DISTANCE)
 	if _frames == 200:
