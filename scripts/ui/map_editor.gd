@@ -42,6 +42,7 @@ var _overlay_img: Image
 var _overlay_tex: ImageTexture
 var _cursor: MeshInstance3D
 var _marker_nodes: Array[Node3D] = []
+var _edge: Node3D
 
 var _name_edit: LineEdit
 var _tool_buttons := {}
@@ -60,6 +61,11 @@ func _ready() -> void:
 	_world = Node3D.new()
 	add_child(_world)
 	WorldBuilder._environment(_world)
+	for n in _world.get_children():
+		if n is WorldEnvironment:
+			(n as WorldEnvironment).environment.fog_enabled = false  # keep far edges clear when zoomed out
+		if n is DirectionalLight3D:
+			(n as DirectionalLight3D).directional_shadow_max_distance = 600.0
 	_terrain = Node3D.new()
 	_world.add_child(_terrain)
 	_markers = Node3D.new()
@@ -241,7 +247,9 @@ func _load_data(d: Dictionary) -> void:
 
 func _after_resize() -> void:
 	_camera.map_size = size_v
-	_camera.look_at_point(size_v / 2.0, maxf(size_v.x, size_v.y) * 0.62)
+	# Let the editor zoom out far enough to see the whole map at once (and a bit more).
+	_camera.max_distance = maxf(size_v.x, size_v.y * 1.7) * 1.15
+	_camera.look_at_point(size_v / 2.0, _camera.max_distance * 0.85)
 	_overlay_img = Image.create(cols, rows, false, Image.FORMAT_RGBA8)
 	for y in rows:
 		for x in cols:
@@ -256,7 +264,21 @@ func _after_resize() -> void:
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	_overlay.material_override = mat
 	_overlay.position = Vector3(size_v.x / 2.0, 0.3, size_v.y / 2.0)
+	_draw_edge()
 	_rebuild()
+
+
+## A thin outline around the playable area, so you can see where the map ends.
+func _draw_edge() -> void:
+	if _edge != null:
+		_edge.queue_free()
+	_edge = Node3D.new()
+	_world.add_child(_edge)
+	var mat := Palette.flat(Color(1, 1, 1, 0.8))
+	var t := maxf(0.4, size_v.x / 400.0)
+	for side in [[Vector3(size_v.x / 2.0, 0.6, 0), Vector3(size_v.x, 0.1, t)], [Vector3(size_v.x / 2.0, 0.6, size_v.y), Vector3(size_v.x, 0.1, t)],
+			[Vector3(0, 0.6, size_v.y / 2.0), Vector3(t, 0.1, size_v.y)], [Vector3(size_v.x, 0.6, size_v.y / 2.0), Vector3(t, 0.1, size_v.y)]]:
+		Palette.part(_edge, Palette.box(side[1].x, side[1].y, side[1].z), mat, side[0], Vector3.ZERO, false)
 
 
 func to_data() -> Dictionary:

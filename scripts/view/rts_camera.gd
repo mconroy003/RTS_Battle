@@ -5,19 +5,21 @@ extends Camera3D
 
 const PITCH_DEG := 66.0
 const MIN_DISTANCE := 25.0
-const MAX_DISTANCE := 150.0
+const MAX_DISTANCE := 150.0  # default zoom-out limit; see max_distance
 const PAN_SPEED := 0.9  # map units per second, per unit of camera distance
 
 var focus := Vector2(30, 30)
 var distance := 60.0
 var map_size := Vector2(100, 60)
+## How far the camera may zoom out. Bigger maps (and the map editor) raise this.
+var max_distance := MAX_DISTANCE
 var _shake := 0.0
 
 
 func _ready() -> void:
 	Settings.load_settings()
 	fov = 40.0
-	far = 800.0
+	far = 1500.0
 	apply()
 
 
@@ -70,7 +72,7 @@ func look_at_point(p: Vector2, dist := distance) -> void:
 
 func apply() -> void:
 	focus = Vector2(clampf(focus.x, 0, map_size.x), clampf(focus.y, 0, map_size.y))
-	distance = clampf(distance, MIN_DISTANCE, MAX_DISTANCE)
+	distance = clampf(distance, MIN_DISTANCE, max_distance)
 	var pitch := deg_to_rad(PITCH_DEG)
 	position = Vector3(focus.x, distance * sin(pitch), focus.y + distance * cos(pitch))
 	if is_inside_tree():

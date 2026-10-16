@@ -63,6 +63,7 @@ func _ready() -> void:
 	WorldBuilder.build(self, map)
 	camera = RtsCamera.new()
 	camera.map_size = map.size
+	camera.max_distance = maxf(RtsCamera.MAX_DISTANCE, map.size.x * 0.65)
 	add_child(camera)
 	input = InputController.new(self)
 	add_child(input)

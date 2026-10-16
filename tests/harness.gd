@@ -79,7 +79,11 @@ func _process(delta: float) -> void:
 	if _mode == "editor":
 		_frames += 1
 		var ed := get_tree().current_scene
-		if _frames == 30 and ed != null and ed.has_method("_paint"):
+		if _frames == 20 and _args.size() > 2 and _args[2] == "large" and ed != null:
+			ed._new_map(MapDef.SIZES["Large"], false)
+			ed._camera.distance = 99999.0  # scroll all the way out
+			ed._camera.apply()
+		if _frames == 30 and ed != null and ed.has_method("_paint") and not (_args.size() > 2 and _args[2] == "large"):
 			# Paint two islands joined by a strip, then add and configure countries.
 			ed._brush = 18.0
 			for p in [Vector2(70, 70), Vector2(85, 85), Vector2(60, 95), Vector2(170, 70), Vector2(160, 90), Vector2(185, 60)]:
@@ -100,6 +104,8 @@ func _process(delta: float) -> void:
 			get_viewport().get_texture().get_image().save_png(_args[1])
 			print("saved ", _args[1])
 			print("warnings: ", get_tree().current_scene._warnings.text)
+			if _args.size() > 2 and _args[2] == "large":
+				print("camera distance %.0f (max %.0f) for a %s map" % [ed._camera.distance, ed._camera.max_distance, ed.size_v])
 			if _args.size() > 2 and _args[2] == "play":
 				ed._test_play()
 			else:
@@ -225,7 +231,7 @@ func _screenshot_step(game: Game) -> void:
 	if _frames == 190 and _args.size() > 3 and _args[3] == "castle":
 		game.camera.look_at_point(game.sim.zones[0].pos + Vector2(0, 5), 30.0)
 	if _frames == 190 and _args.size() > 3 and _args[3] == "overview":
-		game.camera.look_at_point(game.sim.map_size / 2.0 + Vector2(0, 8), RtsCamera.MAX_DISTANCE)
+		game.camera.look_at_point(game.sim.map_size / 2.0 + Vector2(0, 8), game.camera.max_distance)
 	if _frames == 200:
 		var path := _args[1] if _args.size() > 1 else "user://screenshot.png"
 		get_viewport().get_texture().get_image().save_png(path)
