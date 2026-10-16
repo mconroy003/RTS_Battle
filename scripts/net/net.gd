@@ -20,6 +20,11 @@ var mode := Mode.OFFLINE
 var roster := {}
 var my_slot := 0
 var in_game := false
+## The map for the next game: empty = the built-in world, otherwise a painted map's data.
+## The host picks it; clients learn its name in the lobby and get the full data at start.
+var map_data := {}
+var map_name := MapDef.BUILTIN_NAME
+signal map_changed
 
 
 func _ready() -> void:
@@ -94,7 +99,7 @@ func sim_roster() -> Array:
 
 
 func add_ai() -> void:
-	if mode == Mode.CLIENT or roster.size() >= MapDef.max_players():
+	if mode == Mode.CLIENT or roster.size() >= MapDef.max_players(map_data):
 		return
 	var slot := _free_slot()
 	_add(slot, "Computer", slot, true)
@@ -120,13 +125,24 @@ func set_alliance(slot: int, alliance_id: int) -> void:
 		_broadcast_roster()
 
 
+## Host/offline: choose the map for the next game (empty data = the built-in world).
+func set_map(data: Dictionary) -> void:
+	if mode == Mode.CLIENT:
+		return
+	map_data = data
+	map_name = str(data.get("name", MapDef.BUILTIN_NAME)) if not data.is_empty() else MapDef.BUILTIN_NAME
+	map_changed.emit()
+	if mode == Mode.HOST:
+		_sync_map.rpc(map_name, MapDef.max_players(map_data))
+
+
 func start_game() -> void:
-	if mode == Mode.CLIENT or roster.size() < 2:
+	if mode == Mode.CLIENT or roster.size() < 2 or roster.size() > MapDef.max_players(map_data):
 		return
 	if mode == Mode.HOST:
-		_begin.rpc()
+		_begin.rpc(map_data)
 	else:
-		_begin()
+		_begin(map_data)
 
 
 # ---------------------------------------------------------------- in game
@@ -157,7 +173,7 @@ func _register(player_name: String) -> void:
 		return
 	if in_game:
 		_rejected.rpc_id(peer, "That game has already started.")
-	elif roster.size() >= MapDef.max_players():
+	elif roster.size() >= MapDef.max_players(map_data):
 		_rejected.rpc_id(peer, "That game is full.")
 	else:
 		var slot := _free_slot()
@@ -192,8 +208,15 @@ func _request_alliance(alliance_id: int) -> void:
 		_broadcast_roster()
 
 
+@rpc("authority", "reliable")
+func _sync_map(new_name: String, _players: int) -> void:
+	map_name = new_name
+	map_changed.emit()
+
+
 @rpc("authority", "call_local", "reliable")
-func _begin() -> void:
+func _begin(data: Dictionary) -> void:
+	map_data = data
 	in_game = true
 	get_tree().change_scene_to_file(GAME_SCENE)
 
@@ -244,6 +267,7 @@ func _broadcast_roster() -> void:
 	roster_changed.emit()
 	if mode == Mode.HOST:
 		_sync_roster.rpc(roster)
+		_sync_map.rpc(map_name, MapDef.max_players(map_data))
 
 
 func _add(slot: int, player_name: String, alliance_id: int, ai: bool, peer := 1) -> void:

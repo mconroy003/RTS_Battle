@@ -16,6 +16,9 @@ var _rows: VBoxContainer
 var _add_ai_btn: Button
 var _start_btn: Button
 var _settings: SettingsPanel
+var _map_pick: OptionButton
+var _map_label: Label
+var _maps: Array[Dictionary] = []
 var _camera: Camera3D
 var _t := 0.0
 
@@ -63,6 +66,7 @@ func _ready() -> void:
 	add_child(settings_center)
 
 	Net.roster_changed.connect(_refresh_lobby)
+	Net.map_changed.connect(_refresh_lobby)
 	Net.join_failed.connect(_on_join_failed)
 	if has_meta("message"):
 		_status.text = get_meta("message")
@@ -85,6 +89,7 @@ func _build_home() -> Control:
 	col.add_child(_name_edit)
 
 	col.add_child(UiKit.button("Play vs computer", _on_play_offline))
+	col.add_child(UiKit.button("Map editor", func() -> void: get_tree().change_scene_to_file("res://scenes/map_editor.tscn")))
 	col.add_child(HSeparator.new())
 
 	var host_row := UiKit.hbox()
@@ -130,6 +135,19 @@ func _build_lobby() -> Control:
 	_lobby_info = UiKit.label("", 14, UiKit.MUTED)
 	_lobby_info.autowrap_mode = TextServer.AUTOWRAP_WORD
 	col.add_child(_lobby_info)
+	var map_row := UiKit.hbox(10)
+	col.add_child(map_row)
+	map_row.add_child(UiKit.label("Map", 15, UiKit.MUTED))
+	_map_pick = OptionButton.new()
+	_map_pick.focus_mode = Control.FOCUS_NONE
+	_map_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_map_pick.item_selected.connect(func(i: int) -> void:
+		Net.set_map(_maps[i].data)
+		_refresh_lobby())
+	map_row.add_child(_map_pick)
+	_map_label = UiKit.label("", 15)
+	_map_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	map_row.add_child(_map_label)
 	_rows = UiKit.vbox(6)
 	col.add_child(_rows)
 	var buttons := UiKit.hbox()
@@ -193,13 +211,20 @@ func _refresh_lobby() -> void:
 		remove.visible = host and slot != Net.my_slot
 		row.add_child(remove)
 	_add_ai_btn.visible = host
-	_add_ai_btn.disabled = Net.roster.size() >= MapDef.max_players()
+	_add_ai_btn.disabled = Net.roster.size() >= MapDef.max_players(Net.map_data)
 	_start_btn.visible = host
 	var teams := {}
 	for slot in Net.roster:
 		teams[Net.roster[slot].alliance] = true
-	_start_btn.disabled = Net.roster.size() < 2 or teams.size() < 2
-	_start_btn.tooltip_text = "Needs at least two teams." if teams.size() < 2 else ""
+	var max_players := MapDef.max_players(Net.map_data)
+	_start_btn.disabled = Net.roster.size() < 2 or teams.size() < 2 or Net.roster.size() > max_players
+	if teams.size() < 2:
+		_start_btn.tooltip_text = "Needs at least two teams."
+	elif Net.roster.size() > max_players:
+		_start_btn.tooltip_text = "This map has room for %d players." % max_players
+	else:
+		_start_btn.tooltip_text = ""
+	_refresh_map_picker(host)
 
 
 func _remember_name() -> String:
@@ -288,3 +313,22 @@ func _place_camera() -> void:
 	var focus := Vector2(120, 75) + Vector2(cos(_t * 0.03), sin(_t * 0.045)) * Vector2(70, 35)
 	_camera.position = Vector3(focus.x, 55, focus.y + 38)
 	_camera.look_at(Vector3(focus.x, 0, focus.y), Vector3.UP)
+
+
+
+## Hosts pick the map from the built-in world and saved maps; joined players see its name.
+func _refresh_map_picker(host: bool) -> void:
+	_map_pick.visible = host
+	_map_label.visible = not host
+	_map_label.text = "%s (up to %d players)" % [Net.map_name, MapDef.max_players(Net.map_data)] if not host else ""
+	if not host:
+		return
+	_maps = MapStore.list()
+	_map_pick.clear()
+	var current := 0
+	for i in _maps.size():
+		var m: Dictionary = _maps[i]
+		_map_pick.add_item("%s  (%d players)" % [m.name, m.players])
+		if m.name == Net.map_name:
+			current = i
+	_map_pick.select(current)

@@ -234,15 +234,21 @@ static func _decor(root: Node3D, map: MapDef) -> void:
 	var rock_mat := Palette.mat(Color("8f8e86"))
 	var trees := 0
 	var rocks := 0
+	# Scale scenery to how much land there is (the built-in world has about 17,000 land cells).
+	var land_cells := 0
+	for v in map.land:
+		land_cells += v
+	var tree_goal := clampi(int(land_cells / 65.0), 0, 260)
+	var rock_goal := clampi(int(land_cells / 420.0), 0, 40)
 	for attempt in 6000:
-		if trees >= 260 and rocks >= 40:
+		if trees >= tree_goal and rocks >= rock_goal:
 			break
 		var p := Vector2(rng.randf() * map.size.x, rng.randf() * map.size.y)
 		var k := rng.randf()
 		var s := rng.randf_range(0.9, 1.6)
 		if not map.is_land(p) or _coast_distance(map, p, 3) <= 3 or _near_capital(map, p, 5.0):
 			continue
-		if k < 0.85 and trees < 260:
+		if k < 0.85 and trees < tree_goal:
 			var tree := Node3D.new()
 			tree.position = Vector3(p.x, 0, p.y)
 			tree.scale = Vector3.ONE * s
@@ -252,7 +258,7 @@ static func _decor(root: Node3D, map: MapDef) -> void:
 			Palette.part(tree, Palette.cylinder(0.0, 0.95, 1.8, 6), leaf_b, Vector3(0, 3.1, 0))
 			holder.add_child(tree)
 			trees += 1
-		elif rocks < 40:
+		elif rocks < rock_goal:
 			var rock := Palette.part(holder, Palette.sphere(1.0, 5), rock_mat, Vector3(p.x, s * 0.2, p.y), Vector3(k, k * 9.0, 0))
 			rock.scale = Vector3(s, s * 0.7, s) * 0.8
 			rocks += 1

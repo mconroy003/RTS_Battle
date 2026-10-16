@@ -4,10 +4,14 @@ extends RefCounted
 ## A map ready to play on: countries (capital, value, port), start countries, neutral
 ## garrisons, and a land/sea grid used for pathfinding and drawing.
 ##
-## The layout itself is authored as a scene (res://maps/world.tscn, edited in Godot's 3D
-## view): continents made of LandBlob ovals and LandBridge strips, with Country capitals.
-## from_layout() turns that scene into a MapDef. A country's land is the part of its
-## continent closest to its capital.
+## Maps come from two places:
+## - the built-in world, authored as a scene (res://maps/world.tscn) of LandBlob / LandBridge
+##   shapes and Country capitals; a country's land is the part of its continent closest
+##   to its capital (from_layout)
+## - painted maps from the in-game Map Editor, saved as data: a land/sea grid plus a list
+##   of countries; a country's land is the land reachable from its capital before anyone
+##   else's (from_data)
+## to_data() turns any map into the saveable / network-sendable form.
 
 const LAYOUT_PATH := "res://maps/world.tscn"
 const MAX_PLAYERS := 8
@@ -21,6 +25,10 @@ const TIERS := {
 	3: {"value": 4.0, "guards": ["heavy", "heavy", "infantry", "infantry", "infantry", "infantry", "ranged", "ranged", "ranged"]},
 }
 
+const BUILTIN_NAME := "The Known World"
+const SIZES := {"Small": Vector2(160, 100), "Medium": Vector2(240, 150), "Large": Vector2(320, 200)}
+
+var name := BUILTIN_NAME
 var size := Vector2(240, 150)
 ## [{"name", "continent", "pos" (capital), "radius", "value", "tier", "port": bool,
 ##   "port_pos": Vector2, "port_ok": bool}]
@@ -45,12 +53,24 @@ var _bridges: Array = []
 static var _template: MapDef
 
 
+## The map for a match: the built-in world if `data` is empty, otherwise a painted map.
+static func for_game(data: Dictionary, count: int) -> MapDef:
+	if data.is_empty():
+		return for_players(count)
+	return _for_count(from_data(data), count)
+
+
 ## The standard world, set up for `count` players (seats get the first N start countries).
 static func for_players(count: int) -> MapDef:
 	if _template == null:
 		_template = load_layout(LAYOUT_PATH)
-	var t := _template
+	return _for_count(_template, count)
+
+
+## A copy of map `t` with seats and neutral garrisons set up for `count` players.
+static func _for_count(t: MapDef, count: int) -> MapDef:
 	var m := MapDef.new()
+	m.name = t.name
 	m.size = t.size
 	m.cols = t.cols
 	m.rows = t.rows
@@ -68,11 +88,96 @@ static func for_players(count: int) -> MapDef:
 	return m
 
 
-## Most players the standard world supports.
-static func max_players() -> int:
+## Most players a map supports (the built-in world if `data` is empty).
+static func max_players(data: Dictionary = {}) -> int:
+	if not data.is_empty():
+		var n := 0
+		for c in data.get("countries", []):
+			if int(c.get("start", -1)) >= 0:
+				n += 1
+		return mini(MAX_PLAYERS, n)
 	if _template == null:
 		_template = load_layout(LAYOUT_PATH)
 	return mini(MAX_PLAYERS, _template.all_starts.size())
+
+
+# ---------------------------------------------------------------- painted maps
+
+## A painted map from its saved form:
+## {"name", "size": [w, h], "land": base64 of zstd-compressed land bytes,
+##  "countries": [{"name", "pos": [x, y], "tier", "port", "start"}]}
+static func from_data(d: Dictionary) -> MapDef:
+	var m := MapDef.new()
+	m.name = str(d.get("name", "Custom map"))
+	var sz: Array = d.get("size", [240, 150])
+	m.size = Vector2(clampf(sz[0], 40, 400), clampf(sz[1], 40, 300))
+	m.cols = int(m.size.x / CELL)
+	m.rows = int(m.size.y / CELL)
+	m.land = decode_land(str(d.get("land", "")), m.cols * m.rows)
+	m.country.resize(m.cols * m.rows)
+	var starts_by_slot := {}
+	for c in d.get("countries", []):
+		var tier := clampi(int(c.get("tier", 1)), 1, 3)
+		var slot := int(c.get("start", -1))
+		if slot >= 0:
+			starts_by_slot[slot] = starts_by_slot.get(slot, []) + [m.zones.size()]
+		var pos: Array = c.get("pos", [0, 0])
+		m.zones.append({
+			"name": str(c.get("name", "Country")), "continent": -1, "pos": Vector2(pos[0], pos[1]),
+			"tier": tier, "radius": 4.0, "value": TIERS[tier].value,
+			"port": bool(c.get("port", false)), "port_pos": Vector2.ZERO, "port_ok": false, "slot": slot,
+		})
+	var slots := starts_by_slot.keys()
+	slots.sort()
+	for slot in slots:
+		m.all_starts.append_array(starts_by_slot[slot])
+	m._assign_by_reach()
+	m._finish()
+	return m
+
+
+## The saveable form of this map (see from_data).
+func to_data() -> Dictionary:
+	var countries := []
+	for z in zones:
+		countries.append({"name": z.name, "pos": [z.pos.x, z.pos.y], "tier": z.tier, "port": z.port, "start": z.slot})
+	return {"version": 1, "name": name, "size": [size.x, size.y], "land": encode_land(land), "countries": countries}
+
+
+static func encode_land(bytes: PackedByteArray) -> String:
+	return Marshalls.raw_to_base64(bytes.compress(FileAccess.COMPRESSION_ZSTD))
+
+
+static func decode_land(text: String, cells: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	if not text.is_empty():
+		out = Marshalls.base64_to_raw(text).decompress(cells, FileAccess.COMPRESSION_ZSTD)
+	if out.size() != cells:
+		out.resize(cells)
+	return out
+
+
+## Each land cell belongs to the capital that reaches it first by walking over land,
+## so borders follow painted coastlines. Land no capital can reach belongs to nobody.
+func _assign_by_reach() -> void:
+	country.fill(-1)
+	var frontier: Array[int] = []
+	for i in zones.size():
+		var c := cell_of(zones[i].pos)
+		var idx := c.y * cols + c.x
+		if land[idx] == 1 and country[idx] == -1:
+			country[idx] = i
+			frontier.append(idx)
+	var head := 0
+	while head < frontier.size():
+		var idx := frontier[head]
+		head += 1
+		var x := idx % cols
+		var y := idx / cols
+		for n in [idx - 1 if x > 0 else -1, idx + 1 if x + 1 < cols else -1, idx - cols if y > 0 else -1, idx + cols if y + 1 < rows else -1]:
+			if n >= 0 and land[n] == 1 and country[n] == -1:
+				country[n] = country[idx]
+				frontier.append(n)
 
 
 static func load_layout(path: String) -> MapDef:
@@ -129,7 +234,7 @@ static func _relative_transform(node: Node, root: Node) -> Transform3D:
 func validate() -> PackedStringArray:
 	var out := PackedStringArray()
 	if all_starts.size() < 2:
-		out.append("The map needs at least 2 starting countries (set Start Slot on Country nodes).")
+		out.append("The map needs at least 2 starting countries (give countries a start slot).")
 	var seen := {}
 	for z in zones:
 		if z.slot >= 0:
@@ -141,12 +246,18 @@ func validate() -> PackedStringArray:
 		if not is_land(z.pos):
 			out.append("%s's capital is in the sea. Move it onto land." % z.name)
 		elif country_at(z.pos) != i:
-			out.append("%s's capital isn't inside its own country. Is it under the right continent?" % z.name)
+			out.append("%s's capital isn't inside its own country." % z.name)
 		if z.port and not z.port_ok:
 			out.append("%s has a port but no open water within %d units of its capital." % [z.name, PORT_SEARCH])
 		for j in range(i + 1, zones.size()):
 			if z.pos.distance_to(zones[j].pos) < 10.0:
 				out.append("%s and %s have their capitals very close together." % [z.name, zones[j].name])
+	var unowned := 0
+	for i in land.size():
+		if land[i] == 1 and country[i] == -1:
+			unowned += 1
+	if unowned > 20:
+		out.append("Some land has no capital on it, so it belongs to nobody (an island without a country?).")
 	return out
 
 
@@ -216,6 +327,11 @@ func _generate() -> void:
 			var i := y * cols + x
 			land[i] = 1 if cont >= 0 else 0
 			country[i] = _nearest_capital(p, cont) if cont >= 0 else -1
+	_finish()
+
+
+## Work out which countries border each other, and where each port launches boats.
+func _finish() -> void:
 	var touching := []
 	for i in zones.size():
 		touching.append({})

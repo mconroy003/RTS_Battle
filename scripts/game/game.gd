@@ -56,7 +56,7 @@ func _ready() -> void:
 	is_client = Net.mode == Net.Mode.CLIENT
 	_update_interval = Simulation.TICK * (SNAPSHOT_EVERY if is_client else 1)
 
-	var map := MapDef.for_players(Net.roster.size())
+	var map := MapDef.for_game(Net.map_data, Net.roster.size())
 	WorldBuilder.build(self, map)
 	camera = RtsCamera.new()
 	camera.map_size = map.size

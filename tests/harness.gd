@@ -28,10 +28,16 @@ func _ready() -> void:
 	match _mode:
 		"menu":
 			get_tree().create_timer(0.2).timeout.connect(func() -> void: get_tree().change_scene_to_file(Net.MENU_SCENE))
+		"editor":
+			get_tree().create_timer(0.2).timeout.connect(func() -> void: get_tree().change_scene_to_file("res://scenes/map_editor.tscn"))
 		"mappreview":
 			_map_preview.call_deferred()
 		"host":
 			Net.host(PORT, "Host")
+			if _args.size() > 1 and _args[1] == "custom":
+				var saved := MapStore.list().filter(func(m: Dictionary) -> bool: return not m.id.is_empty())
+				if not saved.is_empty():
+					Net.set_map(saved[0].data)
 		"client":
 			Net.join("127.0.0.1", PORT, "Guest")
 		_:
@@ -70,6 +76,40 @@ func _map_preview() -> void:
 
 
 func _process(delta: float) -> void:
+	if _mode == "editor":
+		_frames += 1
+		var ed := get_tree().current_scene
+		if _frames == 30 and ed != null and ed.has_method("_paint"):
+			# Paint two islands joined by a strip, then add and configure countries.
+			ed._brush = 18.0
+			for p in [Vector2(70, 70), Vector2(85, 85), Vector2(60, 95), Vector2(170, 70), Vector2(160, 90), Vector2(185, 60)]:
+				ed._paint(p, 1)
+			ed._brush = 3.0
+			for x in range(85, 160, 2):
+				ed._paint(Vector2(x, 80), 1)
+			ed._add_country(Vector2(65, 80))
+			ed._edit_country("start", 0)
+			ed._edit_country("port", true)
+			ed._add_country(Vector2(175, 72))
+			ed._edit_country("start", 1)
+			ed._add_country(Vector2(122, 80))
+			ed._edit_country("tier", 3)
+			ed._edit_country("name", "Bridgekeep")
+			ed._rebuild()
+		if _frames == 90:
+			get_viewport().get_texture().get_image().save_png(_args[1])
+			print("saved ", _args[1])
+			print("warnings: ", get_tree().current_scene._warnings.text)
+			if _args.size() > 2 and _args[2] == "play":
+				ed._test_play()
+			else:
+				get_tree().quit(0)
+		var game := get_tree().current_scene as Game
+		if _frames == 330 and game != null:
+			get_viewport().get_texture().get_image().save_png(_args[1].replace(".png", "_play.png"))
+			print("playing map '%s': %d countries, %d units, my units %d" % [game.sim.map.name, game.sim.zones.size(), game.sim.units.size(), game.sim.units_of(game.local_player).size()])
+			get_tree().quit(0)
+		return
 	if _mode == "menu":
 		_frames += 1
 		if _frames == 150:
@@ -105,6 +145,7 @@ func _net_step(game: Game) -> void:
 		for u in army:
 			center += u.pos
 		center /= maxi(1, army.size())
+		print("[%s] map='%s' countries=%d" % [_mode, game.sim.map.name, game.sim.zones.size()])
 		print("[%s] local_player=%d units=%d guest_army=%d guest_army_center=(%.1f, %.1f) gold=%s" % [_mode, game.local_player, game.sim.units.size(), army.size(), center.x, center.y, game.sim.gold])
 		if _mode == "client":
 			get_tree().quit(0)

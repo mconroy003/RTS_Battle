@@ -20,6 +20,7 @@ func _init() -> void:
 		return
 	_test_world_map()
 	_test_map_editing()
+	_test_painted_maps()
 	_test_neutral_guards_and_capture()
 	_test_training_and_rally()
 	_test_rejects_bad_commands()
@@ -104,6 +105,42 @@ func _test_map_editing() -> void:
 	var cells := func(m: MapDef, id: int) -> int: return Array(m.country).count(id)
 	_check(cells.call(edited, gulls) > cells.call(base, gulls), "scaling a land blob grows the island")
 	layout.free()
+
+
+func _test_painted_maps() -> void:
+	print("painted maps")
+	var world := MapDef.for_players(8)
+	var copy := MapDef.from_data(JSON.parse_string(JSON.stringify(world.to_data())))
+	_check(copy.land == world.land, "the built-in world survives saving and loading as a map file")
+	_check(copy.zones.size() == world.zones.size() and copy.all_starts == world.all_starts, "its countries and starts come back intact")
+	_check(copy.validate().is_empty(), "and the copy has no warnings %s" % [copy.validate()])
+	var ports_ok := true
+	for i in copy.zones.size():
+		ports_ok = ports_ok and copy.zones[i].port_ok == world.zones[i].port_ok
+	_check(ports_ok, "ports are found the same way")
+	# Hand-paint two islands, one capital each.
+	var w := 100
+	var h := 60
+	var land := PackedByteArray()
+	land.resize(w * h)
+	for y in h:
+		for x in w:
+			var in_a := Vector2(x, y).distance_to(Vector2(25, 30)) < 15
+			var in_b := Vector2(x, y).distance_to(Vector2(75, 30)) < 15
+			land[y * w + x] = 1 if in_a or in_b else 0
+	var data := {"name": "Two Isles", "size": [w, h], "land": MapDef.encode_land(land), "countries": [
+		{"name": "West", "pos": [25, 30], "tier": 1, "port": true, "start": 0},
+		{"name": "East", "pos": [75, 30], "tier": 1, "port": true, "start": 1}]}
+	var m := MapDef.from_data(data)
+	_check(m.country_at(Vector2(15, 30)) == 0 and m.country_at(Vector2(85, 30)) == 1, "painted land belongs to the capital on it")
+	_check(m.neighbors[0].is_empty(), "separate islands don't border each other")
+	_check(m.validate().is_empty() and m.zones[0].port_ok, "a simple painted map is valid, with working ports")
+	data.countries[1].pos = [50, 5]
+	_check(" ".join(MapDef.from_data(data).validate()).contains("in the sea"), "a capital painted in the sea is reported")
+	_check(MapDef.max_players(data) == 2, "the map says how many players it supports")
+	var sim := Simulation.new()
+	sim.setup(MapDef.for_game(data, 2), [{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 1}])
+	_check(sim.units_of(0).size() == Simulation.START_ARMY.size(), "a game starts on a painted map")
 
 
 func _test_neutral_guards_and_capture() -> void:
