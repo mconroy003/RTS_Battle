@@ -29,6 +29,12 @@ var attack_move_armed := false
 ## Floating "+gold" numbers from kills: [{"pos": Vector2, "text": String, "t": float}]
 var floating_text: Array[Dictionary] = []
 
+## Stats for the end screen: player -> {"trained", "kills", "lost", "captured", "kill_gold"}.
+var stats := {}
+var portraits: Portraits
+## Offline games pause while the menu is open.
+var paused := false
+
 var _pending: Array[Dictionary] = []
 var _accum := 0.0
 var _since_update := 0.0
@@ -57,6 +63,8 @@ func _ready() -> void:
 	add_child(camera)
 	input = InputController.new(self)
 	add_child(input)
+	portraits = Portraits.new()
+	add_child(portraits)
 	hud = Hud.new(self)
 	add_child(hud)
 	_build_rally_marker()
@@ -73,6 +81,22 @@ func _ready() -> void:
 	sim.player_eliminated.connect(func(p: int) -> void:
 		toast("You are out of the game." if p == local_player else "%s is out of the game." % player_name(p)))
 	sim.game_over.connect(_on_game_over)
+	for slot in Net.roster:
+		stats[slot] = {"trained": 0, "kills": 0, "lost": 0, "captured": 0, "kill_gold": 0}
+	sim.unit_spawned.connect(func(u: SimUnit) -> void:
+		if sim.time > 0.5 and stats.has(u.owner):
+			stats[u.owner].trained += 1)
+	sim.unit_died.connect(func(u: SimUnit) -> void:
+		if stats.has(u.owner):
+			stats[u.owner].lost += 1
+		if stats.has(u.last_hit_by) and u.last_hit_by != u.owner:
+			stats[u.last_hit_by].kills += 1)
+	sim.zone_captured.connect(func(_z: SimZone, p: int) -> void:
+		if stats.has(p):
+			stats[p].captured += 1)
+	sim.bounty_earned.connect(func(p: int, amount: int, _at: Vector2) -> void:
+		if stats.has(p):
+			stats[p].kill_gold += amount)
 	sim.setup(map, Net.sim_roster(), not is_client)
 	_update_ais()
 	var tints := WorldBuilder.country_tint_meshes(map)
@@ -95,6 +119,8 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if is_client:
 		_since_update += delta
+	elif paused:
+		_since_update = _accum
 	else:
 		_accum += delta
 		var steps := 0
@@ -197,6 +223,11 @@ func select_units(ids: Array, additive: bool) -> void:
 			selected[id] = true
 	if not selected.is_empty():
 		base_focused = false
+
+
+func stop_selected() -> void:
+	if not selected.is_empty():
+		issue({"type": "stop", "units": selected.keys()})
 
 
 func clear_selection() -> void:

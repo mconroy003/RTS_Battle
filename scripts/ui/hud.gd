@@ -1,26 +1,50 @@
 class_name Hud
 extends CanvasLayer
-## On-screen UI, built in code: economy readout, scoreboard, training panel, toasts,
-## in-game menu (F10) with settings, and the end screen.
+## In-game interface, WC3-style:
+##   top bar      gold, income, army, countries; Scores / Menu / Help buttons
+##   bottom bar   minimap | selection panel (unit card, group portraits, or country card)
+##                | command card (train buttons, or unit commands)
+##   overlays     toasts, "no countries" countdown, scoreboard, help, menu, end screen
+
+const CARD := Vector2(68, 68)
+const KEYS := {"infantry": "Q", "ranged": "W", "heavy": "E", "healer": "R", "hero": "T", "sloop": "Z", "galleon": "X"}
+const DESCRIPTIONS := {
+	"infantry": "Sturdy front-line soldier. Strong against Archers.",
+	"ranged": "Crossbowman. Fragile, attacks from range, can shoot boats. Strong against Heavy.",
+	"heavy": "Slow, tough axeman. Strong against Infantry.",
+	"healer": "Heals the most-wounded ally nearby. Can't attack.",
+	"hero": "One per player. Nearby allies deal +20% damage.",
+	"sloop": "Fast, unarmed transport. Carries 5 troops.",
+	"galleon": "Slow warship. Carries 10 troops and sinks other boats.",
+}
 
 var game: Game
 var overlay: WorldOverlay
 var _gold: Label
 var _income: Label
 var _army: Label
-var _scoreboard: VBoxContainer
-var _training: Label
-var _bases: HBoxContainer
-var _queue: Label
+var _countries: Label
+var _scores: PanelContainer
+var _score_rows: VBoxContainer
+var _help: PanelContainer
 var _toasts: VBoxContainer
-var _menu: CenterContainer
-var _end_screen: CenterContainer
-var _end_label: Label
-var _again_btn: Button
-var _train_buttons := {}
-var _bases_key := ""
-var _score_timer := 0.0
 var _warning: Label
+var _selection: VBoxContainer
+var _commands: GridContainer
+var _command_title: Label
+var _menu: Control
+var _menu_main: VBoxContainer
+var _menu_settings: SettingsPanel
+var _end_screen: Control
+var _end_title: Label
+var _end_table: GridContainer
+var _end_time: Label
+var _again_btn: Button
+var _selection_key := ""
+var _commands_key := ""
+var _bars := []  # [ProgressBar, unit id] for live health bars in the selection panel
+var _queue_bar: ProgressBar
+var _timer := 0.0
 var _homeless_since := -1.0
 
 
@@ -34,159 +58,223 @@ func _ready() -> void:
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.theme = UiKit.theme()
 	add_child(root)
+	_build_top_bar(root)
+	_build_bottom_bar(root)
+	_build_scores(root)
+	_build_help(root)
 
-	# Economy and scoreboard, top left
-	var eco := UiKit.panel()
-	eco.position = Vector2(16, 16)
-	root.add_child(eco)
-	var eco_box := UiKit.vbox(4)
-	eco.add_child(eco_box)
-	_gold = UiKit.label("0 gold", 26, Palette.GOLD)
-	_income = UiKit.label("", 15, UiKit.MUTED)
-	_army = UiKit.label("", 15, UiKit.MUTED)
-	for l in [_gold, _income, _army]:
-		eco_box.add_child(l)
-	eco_box.add_child(HSeparator.new())
-	_scoreboard = UiKit.vbox(2)
-	eco_box.add_child(_scoreboard)
-
-	# Training, bottom centre
-	var train := UiKit.panel()
-	train.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 16)
-	train.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	train.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	root.add_child(train)
-	var col := UiKit.vbox(8)
-	train.add_child(col)
-	var head := UiKit.hbox(10)
-	col.add_child(head)
-	_training = UiKit.label("", 15, Palette.GOLD)
-	head.add_child(_training)
-	_bases = HBoxContainer.new()
-	head.add_child(_bases)
-	var buttons := UiKit.hbox(8)
-	col.add_child(buttons)
-	var keys := {"infantry": "Q", "ranged": "W", "heavy": "E", "healer": "R", "hero": "T", "sloop": "Z", "galleon": "X"}
-	for type in UnitTypes.LAND_ORDER + UnitTypes.NAVAL_ORDER:
-		var s := UnitTypes.get_stats(type)
-		var b := Button.new()
-		b.text = "%s  [%s]\n%d gold · %ds" % [s.name, keys[type], s.cost, s.time]
-		b.custom_minimum_size = Vector2(132, 54)
-		b.focus_mode = Control.FOCUS_NONE
-		b.tooltip_text = _tooltip(type)
-		b.pressed.connect(game.request_train.bind(type))
-		buttons.add_child(b)
-		_train_buttons[type] = b
-	_queue = UiKit.label("", 14, UiKit.MUTED)
-	col.add_child(_queue)
-
-	# Menu button and controls help, top right
-	var right := UiKit.vbox(8)
-	right.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
-	right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	root.add_child(right)
-	var menu_btn := UiKit.button("Menu (F10)", toggle_menu)
-	menu_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	right.add_child(menu_btn)
-	var help_panel := UiKit.panel()
-	help_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	help_panel.add_child(UiKit.label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a country, then Q W E R T: train\nPorts: Z sloop (5), X galleon (10)\nRight-click your boat: board it\nLoaded boat + right-click land: land troops\nRight-click with country selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, UiKit.MUTED))
-	right.add_child(help_panel)
-
-	# Minimap, bottom left
-	var map_panel := UiKit.panel()
-	map_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 16)
-	map_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	root.add_child(map_panel)
-	map_panel.add_child(Minimap.new(game))
-
-	# Toasts, top centre
 	_toasts = UiKit.vbox(6)
-	_toasts.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 16)
+	_toasts.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 70)
 	_toasts.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_toasts.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_toasts)
 
-	# "Retake a country" countdown
-	_warning = UiKit.label("", 22, Color("ff8a7a"))
-	_warning.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 90)
+	_warning = UiKit.label("", 22, UiKit.DANGER)
+	_warning.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 190)
 	_warning.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_warning.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_warning.add_theme_constant_override("outline_size", 6)
 	_warning.add_theme_color_override("font_outline_color", Color.BLACK)
 	root.add_child(_warning)
 
-	# In-game menu: settings + leave
-	_menu = CenterContainer.new()
+	_build_menu(root)
+	_build_end_screen(root)
+
+
+# ---------------------------------------------------------------- layout
+
+func _build_top_bar(root: Control) -> void:
+	var bar := UiKit.panel()
+	bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 10)
+	bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	root.add_child(bar)
+	var row := UiKit.hbox(22)
+	bar.add_child(row)
+	_gold = UiKit.title("0", 24)
+	row.add_child(_gold)
+	_income = UiKit.label("", 15, UiKit.MUTED)
+	_army = UiKit.label("", 15)
+	_countries = UiKit.label("", 15)
+	for l in [_income, _army, _countries]:
+		l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(l)
+
+	var right := UiKit.hbox(6)
+	right.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 10)
+	right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	root.add_child(right)
+	right.add_child(UiKit.button("Scores (F2)", toggle_scores))
+	right.add_child(UiKit.button("Help (F1)", toggle_help))
+	right.add_child(UiKit.button("Menu (F10)", toggle_menu))
+
+
+func _build_bottom_bar(root: Control) -> void:
+	var bar := UiKit.hbox(8)
+	bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE, Control.PRESET_MODE_MINSIZE, 10)
+	bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(bar)
+
+	var map_panel := UiKit.panel()
+	map_panel.add_child(Minimap.new(game))
+	bar.add_child(map_panel)
+
+	var sel_panel := UiKit.panel()
+	sel_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sel_panel.custom_minimum_size = Vector2(0, 186)
+	bar.add_child(sel_panel)
+	_selection = UiKit.vbox(6)
+	sel_panel.add_child(_selection)
+
+	var cmd_panel := UiKit.panel()
+	bar.add_child(cmd_panel)
+	var cmd_col := UiKit.vbox(6)
+	cmd_panel.add_child(cmd_col)
+	_command_title = UiKit.label("", 13, UiKit.MUTED)
+	cmd_col.add_child(_command_title)
+	_commands = GridContainer.new()
+	_commands.columns = 4
+	_commands.add_theme_constant_override("h_separation", 6)
+	_commands.add_theme_constant_override("v_separation", 6)
+	_commands.custom_minimum_size = Vector2(CARD.x * 4 + 18, CARD.y * 2 + 6)
+	cmd_col.add_child(_commands)
+
+
+func _build_scores(root: Control) -> void:
+	_scores = UiKit.panel()
+	_scores.position = Vector2(10, 10)
+	root.add_child(_scores)
+	var col := UiKit.vbox(4)
+	_scores.add_child(col)
+	col.add_child(UiKit.title("Players", 16))
+	_score_rows = UiKit.vbox(3)
+	col.add_child(_score_rows)
+
+
+func _build_help(root: Control) -> void:
+	_help = UiKit.panel()
+	_help.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 10)
+	_help.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_help.offset_top = 56
+	_help.visible = false
+	_help.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_help)
+	var col := UiKit.vbox(4)
+	_help.add_child(col)
+	col.add_child(UiKit.title("Controls", 16))
+	col.add_child(UiKit.label(
+		"Drag: select units      Right-click: move / attack\n" +
+		"A + click: attack-move      S: stop\n" +
+		"Click a country, then Q W E R T: train troops\n" +
+		"Ports: Z sloop (carries 5), X galleon (carries 10)\n" +
+		"Right-click your boat: board it\n" +
+		"Loaded boat + right-click land: land the troops\n" +
+		"Country selected + right-click: set rally point\n" +
+		"Tab: next country   Ctrl+A: all units\n" +
+		"Ctrl+1-9: save group   1-9: recall group\n" +
+		"Scroll: zoom   Arrows / screen edges: pan\n" +
+		"Esc: deselect / menu   F2: scores   F10: menu", 13, UiKit.MUTED))
+
+
+func _build_menu(root: Control) -> void:
+	_menu = Control.new()
 	_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_menu.visible = false
 	root.add_child(_menu)
-	var menu_col := UiKit.vbox(10)
-	_menu.add_child(menu_col)
-	var settings := SettingsPanel.new()
-	settings.closed.connect(toggle_menu)
-	menu_col.add_child(settings)
-	menu_col.add_child(UiKit.button("Leave game", game.leave_match))
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_menu.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_menu.add_child(center)
+	var stack := UiKit.vbox(0)
+	center.add_child(stack)
+	var panel := UiKit.panel()
+	stack.add_child(panel)
+	_menu_main = UiKit.vbox(10)
+	_menu_main.custom_minimum_size = Vector2(300, 0)
+	panel.add_child(_menu_main)
+	var heading := UiKit.title("Paused" if Net.mode == Net.Mode.OFFLINE else "Menu", 30)
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_menu_main.add_child(heading)
+	_menu_main.add_child(UiKit.button("Resume", toggle_menu))
+	_menu_main.add_child(UiKit.button("Settings", func() -> void:
+		_menu_main.visible = false
+		_menu_settings.visible = true))
+	_menu_main.add_child(UiKit.button("Leave game", game.leave_match))
+	_menu_settings = SettingsPanel.new()
+	_menu_settings.visible = false
+	_menu_settings.closed.connect(func() -> void:
+		_menu_settings.visible = false
+		_menu_main.visible = true)
+	stack.add_child(_menu_settings)
 
-	# End screen
-	_end_screen = CenterContainer.new()
+
+func _build_end_screen(root: Control) -> void:
+	_end_screen = Control.new()
 	_end_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_end_screen.visible = false
 	root.add_child(_end_screen)
-	var end_panel := UiKit.panel()
-	_end_screen.add_child(end_panel)
-	var end_box := UiKit.vbox(14)
-	end_panel.add_child(end_box)
-	_end_label = UiKit.label("Victory", 44, Palette.GOLD)
-	_end_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	end_box.add_child(_end_label)
-	_again_btn = UiKit.button("Play again", game.play_again, 220)
-	end_box.add_child(_again_btn)
-	end_box.add_child(UiKit.button("Main menu", game.leave_match, 220))
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.6)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_end_screen.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_end_screen.add_child(center)
+	var panel := UiKit.panel()
+	center.add_child(panel)
+	var col := UiKit.vbox(14)
+	col.custom_minimum_size = Vector2(620, 0)
+	panel.add_child(col)
+	_end_title = UiKit.title("Victory", 52)
+	_end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(_end_title)
+	_end_time = UiKit.label("", 15, UiKit.MUTED)
+	_end_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(_end_time)
+	_end_table = GridContainer.new()
+	_end_table.columns = 6
+	_end_table.add_theme_constant_override("h_separation", 22)
+	_end_table.add_theme_constant_override("v_separation", 6)
+	col.add_child(_end_table)
+	var buttons := UiKit.hbox(10)
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_child(buttons)
+	_again_btn = UiKit.button("Play again", game.play_again, 180)
+	buttons.add_child(_again_btn)
+	buttons.add_child(UiKit.button("Main menu", game.leave_match, 180))
 
+
+# ---------------------------------------------------------------- per-frame updates
 
 func refresh() -> void:
 	var sim := game.sim
 	var me := game.local_player
-	var owned := sim.zones_of(me).size()
 	_gold.text = "%d gold" % int(sim.gold.get(me, 0.0))
-	_income.text = "+%.1f per second · %d of %d countries" % [sim.income(me), owned, sim.zones.size()]
-	_army.text = "Army %d / %d · %d selected" % [sim.army_size(me), Simulation.POP_CAP, game.selected.size()]
+	_income.text = "+%.1f / s" % sim.income(me)
+	_army.text = "Army %d / %d" % [sim.army_size(me), Simulation.POP_CAP]
+	_countries.text = "Countries %d / %d" % [sim.zones_of(me).size(), sim.zones.size()]
+	_update_warning()
 
-	var base := game.training_base()
-	_training.text = ("TRAINING AT %s%s" % [base.name.to_upper(), " · PORT" if base.has_port else ""]) if base != null else "NO COUNTRIES · CAPTURE ONE TO TRAIN"
-	for type in _train_buttons:
-		var naval: bool = UnitTypes.get_stats(type).naval
-		_train_buttons[type].visible = not naval or (base != null and base.has_port)
-		_train_buttons[type].disabled = not sim.can_train(me, type, base)
+	_timer -= get_process_delta_time()
+	if _timer > 0.0:
+		_update_live_bars()
+		return
+	_timer = 0.1
+	_refresh_selection()
+	_refresh_commands()
+	_update_live_bars()
+	if _scores.visible:
+		_refresh_scores()
 
-	var key := ""
-	for z in sim.zones_of(me):
-		key += "%d:%d:%s," % [z.id, z.queue.size(), z == base]
-	if key != _bases_key:
-		_bases_key = key
-		for c in _bases.get_children():
-			c.queue_free()
-		for z in sim.zones_of(me):
-			var b := Button.new()
-			b.text = z.name + (" (%d)" % z.queue.size() if not z.queue.is_empty() else "")
-			b.toggle_mode = true
-			b.button_pressed = z == base
-			b.focus_mode = Control.FOCUS_NONE
-			b.pressed.connect(game.focus_base.bind(z.id))
-			_bases.add_child(b)
 
-	if base == null or base.queue.is_empty():
-		_queue.text = "Queue empty"
-	else:
-		var parts := []
-		for i in base.queue.size():
-			var item: Dictionary = base.queue[i]
-			var s := UnitTypes.get_stats(item.type)
-			parts.append("%s %d%%" % [s.name, int(item.t / s.time * 100)] if i == 0 else s.name)
-		_queue.text = "Queue: " + "  ·  ".join(parts)
-
+func _update_warning() -> void:
+	var sim := game.sim
+	var me := game.local_player
 	var homeless := sim.zones_of(me).is_empty() and not sim.units_of(me).is_empty() and sim.winner == Simulation.NO_WINNER
 	if homeless and _homeless_since < 0.0:
 		_homeless_since = sim.time
@@ -197,15 +285,208 @@ func refresh() -> void:
 		var left := maxi(0, int(Simulation.HOMELESS_GRACE - (sim.time - _homeless_since)))
 		_warning.text = "You have no countries! Capture one within %d seconds or you're out." % left
 
-	_score_timer -= get_process_delta_time()
-	if _score_timer <= 0.0:
-		_score_timer = 0.5
-		_refresh_scoreboard()
+
+func _update_live_bars() -> void:
+	for entry in _bars:
+		var u := game.sim.get_unit(entry[1])
+		if u != null:
+			(entry[0] as ProgressBar).value = u.hp / u.stats.hp
+	if _queue_bar != null and is_instance_valid(_queue_bar):
+		var base := game.training_base()
+		if base != null and not base.queue.is_empty():
+			var item: Dictionary = base.queue[0]
+			_queue_bar.value = item.t / UnitTypes.get_stats(item.type).time
 
 
-func _refresh_scoreboard() -> void:
+# ---------------------------------------------------------------- selection panel
+
+func _refresh_selection() -> void:
+	var ids: Array = game.selected.keys()
+	ids.sort()
+	var base := game.training_base()
+	var key := "%s|%s|%s" % [ids, base.id if base != null else -1, game.base_focused]
+	if base != null:
+		key += "|%s|%d" % [base.queue.map(func(q: Dictionary) -> String: return q.type), base.owner]
+	if key == _selection_key:
+		return
+	_selection_key = key
+	for c in _selection.get_children():
+		c.queue_free()
+	_bars.clear()
+	_queue_bar = null
+	if ids.size() == 1:
+		_unit_card(game.sim.get_unit(ids[0]))
+	elif ids.size() > 1:
+		_group_card(ids)
+	elif base != null:
+		_country_card(base)
+	else:
+		_selection.add_child(UiKit.label("Select units, or click one of your countries to train troops.", 15, UiKit.MUTED))
+
+
+func _unit_card(u: SimUnit) -> void:
+	if u == null:
+		return
+	var s := u.stats
+	var row := UiKit.hbox(14)
+	_selection.add_child(row)
+	row.add_child(_portrait(u.type, u.owner, Vector2(120, 120)))
+	var col := UiKit.vbox(4)
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(col)
+	col.add_child(UiKit.title(s.name, 22))
+	var hp_row := UiKit.hbox(8)
+	col.add_child(hp_row)
+	var bar := UiKit.bar(Palette.SELECT, 10)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hp_row.add_child(bar)
+	_bars.append([bar, u.id])
+	hp_row.add_child(UiKit.label("%d hp" % int(s.hp), 13, UiKit.MUTED))
+	var lines := []
+	if s.get("heal", 0.0) > 0.0:
+		lines.append("Heals %d every %.1fs · range %d" % [s.heal, s.cooldown, s.heal_range])
+	elif s.dmg > 0.0:
+		lines.append("Damage %d every %.1fs · %s" % [s.dmg, s.cooldown, "range %d" % s.range if s.range >= 2.0 else "melee"])
+	lines.append("Speed %.1f" % s.speed)
+	if s.strong_vs != "":
+		lines.append("Strong against %s" % UnitTypes.get_stats(s.strong_vs).name)
+	if s.capacity > 0:
+		lines.append("Carrying %d / %d" % [u.cargo.size(), s.capacity])
+	col.add_child(UiKit.label(" · ".join(lines), 14))
+	col.add_child(UiKit.label(DESCRIPTIONS.get(u.type, ""), 13, UiKit.MUTED))
+
+
+func _group_card(ids: Array) -> void:
+	_selection.add_child(UiKit.label("%d units selected · click a portrait to select just that unit" % ids.size(), 13, UiKit.MUTED))
+	var grid := GridContainer.new()
+	grid.columns = 12
+	grid.add_theme_constant_override("h_separation", 4)
+	grid.add_theme_constant_override("v_separation", 4)
+	_selection.add_child(grid)
+	for id in ids.slice(0, 24):
+		var u := game.sim.get_unit(id)
+		if u == null:
+			continue
+		var cell := UiKit.vbox(2)
+		grid.add_child(cell)
+		var b := Button.new()
+		b.icon = game.portraits.get_portrait(u.type, u.owner)
+		b.expand_icon = true
+		b.custom_minimum_size = Vector2(52, 52)
+		b.focus_mode = Control.FOCUS_NONE
+		b.tooltip_text = u.stats.name
+		b.pressed.connect(func() -> void: game.select_units([id], false))
+		cell.add_child(b)
+		var bar := UiKit.bar(Palette.SELECT, 4)
+		cell.add_child(bar)
+		_bars.append([bar, id])
+
+
+func _country_card(z: SimZone) -> void:
+	var row := UiKit.hbox(14)
+	_selection.add_child(row)
+	var col := UiKit.vbox(4)
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(col)
+	col.add_child(UiKit.title(z.name, 22))
+	var tier_name: String = ["", "Outer country", "Middle country", "Great prize"][clampi(z.tier, 1, 3)]
+	col.add_child(UiKit.label("%s · +%.1f gold / s%s" % [tier_name, z.value, " · Port" if z.has_port else ""], 14))
+	if z.queue.is_empty():
+		col.add_child(UiKit.label("Nothing training. Use the buttons on the right or Q W E R T.", 13, UiKit.MUTED))
+	else:
+		var q := UiKit.hbox(6)
+		col.add_child(q)
+		for i in z.queue.size():
+			var item: Dictionary = z.queue[i]
+			var cell := UiKit.vbox(2)
+			q.add_child(cell)
+			cell.add_child(_portrait(item.type, game.local_player, Vector2(52, 52)))
+			if i == 0:
+				_queue_bar = UiKit.bar(UiKit.GOLD, 5)
+				cell.add_child(_queue_bar)
+	col.add_child(UiKit.label("Right-click the map with this country selected to set where new troops gather.", 12, UiKit.MUTED))
+
+
+func _portrait(type: String, owner: int, size: Vector2) -> TextureRect:
+	var tr := TextureRect.new()
+	tr.texture = game.portraits.get_portrait(type, owner)
+	tr.custom_minimum_size = size
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return tr
+
+
+# ---------------------------------------------------------------- command card
+
+func _refresh_commands() -> void:
 	var sim := game.sim
-	for c in _scoreboard.get_children():
+	var units_mode := not game.selected.is_empty()
+	var base := game.training_base()
+	var key := "units" if units_mode else "train|%s|%s" % [base.has_port if base != null else "none", base.id if base != null else -1]
+	if key != _commands_key:
+		_commands_key = key
+		for c in _commands.get_children():
+			c.queue_free()
+		if units_mode:
+			_command_title.text = "COMMANDS"
+			_commands.add_child(_command_button("Attack\nmove", "A", "Move, fighting anything on the way.", func() -> void: game.attack_move_armed = true))
+			_commands.add_child(_command_button("Stop", "S", "Stop and hold position.", game.stop_selected))
+		else:
+			_command_title.text = ("TRAIN AT %s" % base.name.to_upper()) if base != null else "NO COUNTRIES TO TRAIN AT"
+			var types: Array = UnitTypes.LAND_ORDER.duplicate()
+			if base != null and base.has_port:
+				types.append_array(UnitTypes.NAVAL_ORDER)
+			for type in types:
+				_commands.add_child(_train_button(type))
+	if not units_mode:
+		for b in _commands.get_children():
+			if b.has_meta("type"):
+				(b as Button).disabled = not sim.can_train(game.local_player, b.get_meta("type"), base)
+
+
+func _train_button(type: String) -> Button:
+	var s := UnitTypes.get_stats(type)
+	var b := Button.new()
+	b.set_meta("type", type)
+	b.custom_minimum_size = CARD
+	b.focus_mode = Control.FOCUS_NONE
+	b.icon = game.portraits.get_portrait(type, game.local_player)
+	b.expand_icon = true
+	b.tooltip_text = "%s  [%s]\n%d gold · %ds to train\n%s" % [s.name, KEYS[type], s.cost, s.time, DESCRIPTIONS[type]]
+	b.pressed.connect(game.request_train.bind(type))
+	_corner_label(b, KEYS[type], Vector2(4, 2))
+	_corner_label(b, str(s.cost), Vector2(4, CARD.y - 18), UiKit.GOLD)
+	return b
+
+
+func _command_button(text: String, key: String, tip: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = CARD
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = "%s  [%s]\n%s" % [text.replace("\n", " "), key, tip]
+	b.add_theme_font_size_override("font_size", 13)
+	b.pressed.connect(func() -> void: Audio.play("click"))
+	b.pressed.connect(action)
+	_corner_label(b, key, Vector2(4, 2))
+	return b
+
+
+func _corner_label(b: Control, text: String, at: Vector2, color := Color.WHITE) -> void:
+	var l := UiKit.label(text, 12, color)
+	l.position = at
+	l.add_theme_constant_override("outline_size", 4)
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	b.add_child(l)
+
+
+# ---------------------------------------------------------------- scoreboard
+
+func _refresh_scores() -> void:
+	var sim := game.sim
+	for c in _score_rows.get_children():
 		c.queue_free()
 	for slot in sim.players:
 		var row := UiKit.hbox(8)
@@ -214,16 +495,30 @@ func _refresh_scoreboard() -> void:
 		swatch.custom_minimum_size = Vector2(12, 12)
 		swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(swatch)
-		var zones := sim.zones_of(slot).size()
-		var out := zones == 0 and sim.units_of(slot).is_empty()
+		var count := sim.zones_of(slot).size()
+		var out := sim.eliminated.has(slot) or (count == 0 and sim.units_of(slot).is_empty())
 		var relation := "you" if slot == game.local_player else ("ally" if not sim.are_enemies(slot, game.local_player) else "")
-		var text := "%s%s · %s" % [game.player_name(slot), " (%s)" % relation if relation != "" else "", "defeated" if out else "%d countr%s" % [zones, "y" if zones == 1 else "ies"]]
-		row.add_child(UiKit.label(text, 13, UiKit.MUTED if out else Color.WHITE))
-		_scoreboard.add_child(row)
+		var text := "%s%s · %s" % [game.player_name(slot), " (%s)" % relation if relation != "" else "", "defeated" if out else "%d countr%s" % [count, "y" if count == 1 else "ies"]]
+		row.add_child(UiKit.label(text, 13, UiKit.MUTED if out else UiKit.TEXT))
+		_score_rows.add_child(row)
+
+
+# ---------------------------------------------------------------- toggles, toasts, end
+
+func toggle_scores() -> void:
+	_scores.visible = not _scores.visible
+
+
+func toggle_help() -> void:
+	_help.visible = not _help.visible
 
 
 func toggle_menu() -> void:
 	_menu.visible = not _menu.visible
+	_menu_main.visible = true
+	_menu_settings.visible = false
+	if Net.mode == Net.Mode.OFFLINE:
+		game.paused = _menu.visible
 
 
 func toast(text: String) -> void:
@@ -241,17 +536,25 @@ func toast(text: String) -> void:
 
 
 func show_end(won: bool, can_replay: bool) -> void:
-	_end_label.text = "Victory" if won else "Defeat"
+	_end_title.text = "Victory" if won else "Defeat"
+	_end_title.add_theme_color_override("font_color", UiKit.GOLD if won else UiKit.DANGER)
+	var minutes := int(game.sim.time) / 60
+	_end_time.text = "Game length %d:%02d" % [minutes, int(game.sim.time) % 60]
+	for c in _end_table.get_children():
+		c.queue_free()
+	for h in ["Player", "Countries", "Trained", "Kills", "Lost", "Kill gold"]:
+		_end_table.add_child(UiKit.label(h, 13, UiKit.MUTED))
+	for slot in game.sim.players:
+		var st: Dictionary = game.stats.get(slot, {})
+		var name_row := UiKit.hbox(6)
+		var swatch := ColorRect.new()
+		swatch.color = Palette.player_color(slot)
+		swatch.custom_minimum_size = Vector2(12, 12)
+		swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		name_row.add_child(swatch)
+		name_row.add_child(UiKit.label(game.player_name(slot) + (" (you)" if slot == game.local_player else ""), 15))
+		_end_table.add_child(name_row)
+		for v in [game.sim.zones_of(slot).size(), st.get("trained", 0), st.get("kills", 0), st.get("lost", 0), st.get("kill_gold", 0)]:
+			_end_table.add_child(UiKit.label(str(v), 15))
 	_again_btn.visible = can_replay
 	_end_screen.visible = true
-
-
-func _tooltip(type: String) -> String:
-	match type:
-		"infantry": return "Sturdy front line. Strong against Archers."
-		"ranged": return "Fragile, attacks from range. Strong against Heavy."
-		"heavy": return "Slow and tough. Strong against Infantry."
-		"healer": return "Heals the most-wounded ally nearby. Can't attack."
-		"sloop": return "Fast, unarmed transport. Carries 5 troops."
-		"galleon": return "Slow warship. Carries 10 troops and sinks other boats."
-		_: return "One per player. Nearby allies deal +20% damage."

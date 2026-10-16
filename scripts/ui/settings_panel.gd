@@ -7,13 +7,10 @@ signal closed
 
 func _ready() -> void:
 	Settings.load_settings()
-	var src := UiKit.panel()
-	add_theme_stylebox_override("panel", src.get_theme_stylebox("panel"))
-	src.free()
 	var col := UiKit.vbox(10)
 	col.custom_minimum_size = Vector2(360, 0)
 	add_child(col)
-	col.add_child(UiKit.label("Settings", 22, Palette.GOLD))
+	col.add_child(UiKit.title("Settings", 24))
 	_slider(col, "Edge scroll area", 0, 200, 5, Settings.edge_pan_pixels,
 		func(v: float) -> String: return "Off" if v == 0 else "%d px" % v,
 		func(v: float) -> void: Settings.edge_pan_pixels = v)

@@ -67,11 +67,21 @@ func _key(k: InputEventKey) -> void:
 		game.select_units(game.groups[code], false)
 	elif code == KEY_A and not game.selected.is_empty():
 		game.attack_move_armed = true
+	elif code == KEY_S and not game.selected.is_empty():
+		game.stop_selected()
 	elif code == KEY_ESCAPE:
-		game.attack_move_armed = false
-		game.clear_selection()
+		# Esc backs out of whatever is active; with nothing active it opens the menu.
+		if game.attack_move_armed or not game.selected.is_empty() or game.base_focused:
+			game.attack_move_armed = false
+			game.clear_selection()
+		else:
+			game.hud.toggle_menu()
 	elif code == KEY_F10:
 		game.hud.toggle_menu()
+	elif code == KEY_F2:
+		game.hud.toggle_scores()
+	elif code == KEY_F1:
+		game.hud.toggle_help()
 	elif code == KEY_TAB:
 		game.cycle_base()
 	elif TRAIN_KEYS.has(code):

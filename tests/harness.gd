@@ -26,6 +26,8 @@ func _ready() -> void:
 		print("[%s] TIMEOUT roster=%s" % [_mode, Net.roster])
 		get_tree().quit(1))
 	match _mode:
+		"menu":
+			get_tree().create_timer(0.2).timeout.connect(func() -> void: get_tree().change_scene_to_file(Net.MENU_SCENE))
 		"mappreview":
 			_map_preview.call_deferred()
 		"host":
@@ -68,6 +70,13 @@ func _map_preview() -> void:
 
 
 func _process(delta: float) -> void:
+	if _mode == "menu":
+		_frames += 1
+		if _frames == 150:
+			get_viewport().get_texture().get_image().save_png(_args[1])
+			print("saved ", _args[1])
+			get_tree().quit(0)
+		return
 	if _mode == "host" and not _started and Net.roster.size() == 2:
 		_started = true
 		print("[host] roster: %s" % [Net.roster.values().map(func(p: Dictionary) -> String: return "%s(slot %d, team %d)" % [p.name, p.slot, p.alliance])])
@@ -153,6 +162,10 @@ func _screenshot_step(game: Game) -> void:
 		west.progress = 0.6
 		game.camera.look_at_point(west.pos + Vector2(0, -10), 110.0)
 		game._render(1.0)
+	if _frames == 190 and _args.size() > 3 and _args[3] == "country":
+		game.focus_base(game.training_base().id)
+	if _frames == 190 and _args.size() > 3 and _args[3] == "end":
+		game.hud.show_end(true, true)
 	if _frames == 190 and _args.size() > 3 and _args[3] == "castle":
 		game.camera.look_at_point(game.sim.zones[0].pos + Vector2(0, 5), 30.0)
 	if _frames == 190 and _args.size() > 3 and _args[3] == "overview":

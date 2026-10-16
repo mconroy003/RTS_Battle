@@ -343,6 +343,7 @@ func land_route_exists(a: Vector2, b: Vector2) -> bool:
 ##   {"type": "attack", "player", "units": [ids], "target": id}
 ##   {"type": "board", "player", "units": [land unit ids], "boat": id}
 ##   {"type": "unload", "player", "units": [boat ids], "to": Vector2 on land}
+##   {"type": "stop", "player", "units": [ids]}
 ##   {"type": "train", "player", "unit_type", "zone": id}
 ##   {"type": "rally", "player", "zone": id, "to": Vector2}
 func apply_command(cmd: Dictionary) -> void:
@@ -388,6 +389,10 @@ func apply_command(cmd: Dictionary) -> void:
 				b.order = {"kind": "unload", "to": landing, "at": dock}
 				b.target_id = 0
 				_path_to(b, dock)
+		"stop":
+			for u in _owned_units(player, cmd.get("units", [])):
+				_go_idle(u)
+				u.target_id = 0
 		"train":
 			var z := get_zone(int(cmd.get("zone", -1)))
 			var type := str(cmd.get("unit_type", ""))

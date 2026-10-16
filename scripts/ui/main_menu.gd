@@ -16,28 +16,38 @@ var _rows: VBoxContainer
 var _add_ai_btn: Button
 var _start_btn: Button
 var _settings: SettingsPanel
+var _camera: Camera3D
+var _t := 0.0
 
 
 func _ready() -> void:
 	Settings.load_settings()
 	set_anchors_preset(Control.PRESET_FULL_RECT)
-	var bg := ColorRect.new()
-	bg.color = Color("121518")
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	add_child(bg)
+	theme = UiKit.theme()
+	_build_backdrop()
+	var shade := ColorRect.new()  # darken the world a little so the menu reads clearly
+	shade.color = Color(0.03, 0.04, 0.05, 0.35)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(shade)
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 	var stack := UiKit.vbox(18)
 	center.add_child(stack)
-	var title := UiKit.label("RTS BATTLE", 48, Palette.GOLD)
+	var title := UiKit.title("RTS Battle", 64)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	stack.add_child(title)
+	var subtitle := UiKit.label("Conquer the realm, one country at a time", 16, UiKit.TEXT)
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	subtitle.add_theme_constant_override("outline_size", 5)
+	subtitle.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.7))
+	stack.add_child(subtitle)
 	_home = _build_home()
 	stack.add_child(_home)
 	_lobby = _build_lobby()
 	stack.add_child(_lobby)
-	_status = UiKit.label("", 15, Color("e08a7a"))
+	_status = UiKit.label("", 15, UiKit.DANGER)
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_status.custom_minimum_size = Vector2(480, 0)
@@ -115,7 +125,7 @@ func _build_lobby() -> Control:
 	var col := UiKit.vbox(10)
 	col.custom_minimum_size = Vector2(560, 0)
 	p.add_child(col)
-	_lobby_title = UiKit.label("Lobby", 22, Palette.GOLD)
+	_lobby_title = UiKit.title("Lobby", 26)
 	col.add_child(_lobby_title)
 	_lobby_info = UiKit.label("", 14, UiKit.MUTED)
 	_lobby_info.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -246,3 +256,35 @@ func _local_addresses() -> Array:
 		if a.count(".") == 3 and not a.begins_with("127.") and not a.begins_with("169.254."):
 			out.append(a)
 	return out if not out.is_empty() else ["(none found)"]
+
+
+
+## The real world map, slowly drifting past behind the menu.
+func _build_backdrop() -> void:
+	var world := Node3D.new()
+	world.name = "Backdrop"
+	add_child(world)
+	var map := MapDef.for_players(8)
+	WorldBuilder.build(world, map)
+	for z in map.zones:
+		var kind := "castle" if z.tier >= 3 or map.all_starts.has(map.zones.find(z)) else ("tower" if z.tier == 2 else "barracks")
+		var b := BuildingModels.make(kind, Palette.NEUTRAL, true)
+		b.position = Vector3(z.pos.x, 0, z.pos.y)
+		world.add_child(b)
+	_camera = Camera3D.new()
+	_camera.fov = 45
+	_camera.far = 800
+	world.add_child(_camera)
+	_place_camera()
+
+
+func _process(delta: float) -> void:
+	if _camera != null:
+		_t += delta
+		_place_camera()
+
+
+func _place_camera() -> void:
+	var focus := Vector2(120, 75) + Vector2(cos(_t * 0.03), sin(_t * 0.045)) * Vector2(70, 35)
+	_camera.position = Vector3(focus.x, 55, focus.y + 38)
+	_camera.look_at(Vector3(focus.x, 0, focus.y), Vector3.UP)
