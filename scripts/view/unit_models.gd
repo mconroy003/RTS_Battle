@@ -21,15 +21,15 @@ const GOLD := Color("e6b64c")
 ## team colour, and the animations to use.
 const ASSET_DIR := "res://assets/kaykit/adventurers/"
 const ASSETS := {
-	"infantry": {"model": "Knight", "show": ["1H_Sword", "Round_Shield", "Knight_Helmet"], "cape": "Knight_Cape",
+	"infantry": {"model": "Knight", "show": ["1H_Sword", "Round_Shield", "Knight_Helmet"], "cape": "Knight_Cape", "accent": [315, 358],
 		"idle": "Idle", "move": "Running_A", "attack": "1H_Melee_Attack_Chop", "scale": 0.8},
-	"heavy": {"model": "Barbarian", "show": ["2H_Axe", "Barbarian_Hat"], "cape": "Barbarian_Cape",
+	"heavy": {"model": "Barbarian", "show": ["2H_Axe", "Barbarian_Hat"], "cape": "Barbarian_Cape", "accent": [188, 216],
 		"idle": "2H_Melee_Idle", "move": "Walking_A", "attack": "2H_Melee_Attack_Chop", "scale": 0.95},
-	"ranged": {"model": "Rogue_Hooded", "show": ["2H_Crossbow"], "cape": "Rogue_Cape",
+	"ranged": {"model": "Rogue_Hooded", "show": ["2H_Crossbow"], "cape": "Rogue_Cape", "accent": [145, 196],
 		"idle": "Idle", "move": "Running_A", "attack": "2H_Ranged_Shoot", "scale": 0.78},
-	"healer": {"model": "Mage", "show": ["2H_Staff", "Mage_Hat"], "cape": "Mage_Cape",
+	"healer": {"model": "Mage", "show": ["2H_Staff", "Mage_Hat"], "cape": "Mage_Cape", "accent": [232, 262],
 		"idle": "Idle", "move": "Walking_A", "attack": "Spellcast_Shoot", "scale": 0.78},
-	"hero": {"model": "Knight", "show": ["2H_Sword", "Knight_Helmet"], "cape": "Knight_Cape",
+	"hero": {"model": "Knight", "show": ["2H_Sword", "Knight_Helmet"], "cape": "Knight_Cape", "accent": [315, 358],
 		"idle": "2H_Melee_Idle", "move": "Running_A", "attack": "2H_Melee_Attack_Slice", "scale": 0.95},
 }
 ## Imported ships (Kenney Pirate Kit, CC0): model, size, and which parts fly the team colour.
@@ -38,6 +38,8 @@ const SHIPS := {
 	"galleon": {"path": "res://assets/kenney/ships/ship-large.glb", "scale": 0.42, "team": ["flag-a", "flag-b", "flag-c"]},
 }
 const ASSET_ATTACHMENTS := ["handslot_l", "handslot_r", "head", "chest"]
+const RECOLOR_SHADER := preload("res://shaders/team_recolor.gdshader")
+static var _recolor_mats := {}  # "model|accent|colour" -> ShaderMaterial
 
 
 ## Instance the imported character for `type` under `body`, with the team-coloured cape.
@@ -58,6 +60,11 @@ static func build_asset(body: Node3D, type: String, team: int) -> Dictionary:
 		for slot in model.find_children(slot_name, "BoneAttachment3D", true, false):
 			for item in slot.get_children():
 				item.visible = def.show.has(str(item.name))
+	# Repaint the accent colour in the team colour (shader), and the cape solid team colour.
+	for mi in model.find_children("*", "MeshInstance3D", true, false):
+		var src := (mi as MeshInstance3D).mesh.surface_get_material(0) as BaseMaterial3D
+		if src != null and src.albedo_texture != null:
+			(mi as MeshInstance3D).material_override = _recolor(def, src.albedo_texture, team)
 	for cape in model.find_children(def.cape, "MeshInstance3D", true, false):
 		(cape as MeshInstance3D).material_override = Palette.mat(Palette.player_color(team))
 	var anim := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
@@ -66,6 +73,20 @@ static func build_asset(body: Node3D, type: String, team: int) -> Dictionary:
 			anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 	anim.play(def.idle)
 	return {"kind": "asset", "anim": anim, "def": def}
+
+
+static func _recolor(def: Dictionary, tex: Texture2D, team: int) -> ShaderMaterial:
+	var color := Palette.player_color(team)
+	var key := "%s|%s|%s" % [def.model, def.accent, color.to_html()]
+	if not _recolor_mats.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = RECOLOR_SHADER
+		m.set_shader_parameter("albedo_tex", tex)
+		m.set_shader_parameter("team_color", color)
+		m.set_shader_parameter("hue_min", def.accent[0] / 360.0)
+		m.set_shader_parameter("hue_max", def.accent[1] / 360.0)
+		_recolor_mats[key] = m
+	return _recolor_mats[key]
 
 
 static func _build_ship(body: Node3D, type: String, team: int) -> Dictionary:
