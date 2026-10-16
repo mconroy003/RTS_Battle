@@ -478,6 +478,8 @@ func _update_unit(u: SimUnit, dt: float) -> void:
 			else:
 				_go_idle(u)  # couldn't reach the landing spot; keep the troops aboard
 		return
+	if s.get("heal", 0.0) > 0.0 and kind != "move" and _update_healer(u, dt):
+		return
 	if kind == "attack":
 		var ordered := get_unit(u.order.target)
 		if ordered == null or not can_attack(u, ordered):
@@ -646,6 +648,37 @@ func _step_toward(u: SimUnit, to: Vector2, dt: float) -> void:
 			return
 
 
+## Healers: heal the most-wounded ally in range, or walk toward one nearby.
+## Returns true if busy healing (so the normal order logic waits).
+func _update_healer(u: SimUnit, dt: float) -> bool:
+	var reach: float = u.stats.heal_range
+	var patient: SimUnit = null
+	var worst := 0.0
+	for a: SimUnit in _nearby(u.pos, reach + 6.0):
+		if a == u or a.naval or not a.is_deployed() or are_enemies(a.owner, u.owner):
+			continue
+		var missing: float = a.stats.hp - a.hp
+		if missing > 1.0 and missing > worst and a.pos.distance_to(u.pos) <= reach + 6.0:
+			worst = missing
+			patient = a
+	if patient == null:
+		return false
+	if u.pos.distance_to(patient.pos) <= reach:
+		u.facing = (patient.pos - u.pos).angle()
+		if u.cooldown <= 0.0:
+			u.cooldown = u.stats.cooldown
+			u.swing = 0.22
+			shots.append({
+				"id": _new_id(), "from": u.pos, "target": patient.id, "src": u.id, "dmg": u.stats.heal, "t": 0.0,
+				"dur": maxf(0.15, u.pos.distance_to(patient.pos) / 25.0), "last": patient.pos, "kind": "heal",
+			})
+		return true
+	if u.order.kind == "idle" and u.guard.distance_to(patient.pos) < LEASH_RANGE:
+		_chase(u, patient.pos, dt)
+		return true
+	return false
+
+
 func _go_idle(u: SimUnit) -> void:
 	u.order = {"kind": "idle"}
 	u.guard = u.pos
@@ -721,7 +754,7 @@ func _attack(u: SimUnit, t: SimUnit) -> void:
 	if u.stats.range >= UnitTypes.RANGED_MIN:
 		shots.append({
 			"id": _new_id(), "from": u.pos, "target": t.id, "src": u.id, "dmg": dmg, "t": 0.0,
-			"dur": maxf(0.15, u.pos.distance_to(t.pos) / SHOT_SPEED), "last": t.pos, "cannon": u.naval,
+			"dur": maxf(0.15, u.pos.distance_to(t.pos) / SHOT_SPEED), "last": t.pos, "kind": "cannon" if u.naval else "arrow",
 		})
 	else:
 		_damage(t, dmg, u)
@@ -760,7 +793,10 @@ func _update_shots(dt: float) -> void:
 			s.last = tgt.pos
 		if s.t >= s.dur:
 			if tgt != null and tgt.is_deployed():
-				_damage(tgt, s.dmg, get_unit(s.src))
+				if s.kind == "heal":
+					tgt.hp = minf(tgt.stats.hp, tgt.hp + s.dmg)
+				else:
+					_damage(tgt, s.dmg, get_unit(s.src))
 			shots.remove_at(i)
 
 
@@ -1053,7 +1089,7 @@ func _formation(group: Array, to: Vector2, kind: String) -> void:
 	center /= n
 	var fwd := goal - center
 	fwd = fwd.normalized() if fwd.length() > 0.5 else Vector2.RIGHT
-	var rank := {"heavy": 0, "infantry": 1, "hero": 2, "ranged": 3, "galleon": 0, "sloop": 1}
+	var rank := {"heavy": 0, "infantry": 1, "hero": 2, "ranged": 3, "healer": 4, "galleon": 0, "sloop": 1}
 	var sorted := group.duplicate()
 	sorted.sort_custom(func(a: SimUnit, b: SimUnit) -> bool: return rank[a.type] < rank[b.type])
 	var spots := _formation_slots(n, goal, fwd, BOAT_SPACING if naval else FORMATION_SPACING, naval)

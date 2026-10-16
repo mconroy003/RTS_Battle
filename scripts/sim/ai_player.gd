@@ -70,7 +70,7 @@ func _train(cmds: Array[Dictionary]) -> void:
 			return  # saving up for the hero
 		else:
 			var r := _rng.randf()
-			type = "infantry" if r < 0.4 else ("ranged" if r < 0.72 else "heavy")
+			type = "infantry" if r < 0.36 else ("ranged" if r < 0.64 else ("heavy" if r < 0.86 else "healer"))
 		var cost: int = UnitTypes.get_stats(type).cost
 		if budget >= cost and sim.can_train(player, type, z):
 			budget -= cost

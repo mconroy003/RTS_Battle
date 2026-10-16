@@ -22,6 +22,7 @@ const FLAG_CARRIED := 2
 const FLAG_SAME := 4
 
 const ID_MAX := 0xFFFFFFFF
+const SHOT_KINDS := ["arrow", "cannon", "heal"]
 
 var seq := 0
 var _last := {}  # unit id -> [packed record, times sent unchanged]
@@ -76,7 +77,7 @@ func encode(sim: Simulation) -> Array[PackedByteArray]:
 		_put_pos(buf, sim, s.last)
 		buf.put_u16(clampi(int(s.t * 1000.0), 0, 65535))
 		buf.put_u16(clampi(int(s.dur * 1000.0), 0, 65535))
-		buf.put_u8(1 if s.cannon else 0)
+		buf.put_u8(SHOT_KINDS.find(s.kind))
 		count += 1
 	chunks.append(_finish_range(buf, lo, ID_MAX, count))
 	return chunks
@@ -280,6 +281,6 @@ static func _apply_shots(sim: Simulation, b: StreamPeerBuffer) -> void:
 		var s := {"id": b.get_u32(), "from": _get_pos(b, sim), "last": _get_pos(b, sim)}
 		s.t = b.get_u16() / 1000.0
 		s.dur = b.get_u16() / 1000.0
-		s.cannon = b.get_u8() == 1
+		s.kind = SHOT_KINDS[clampi(b.get_u8(), 0, SHOT_KINDS.size() - 1)]
 		kept.append(s)
 	sim.shots = kept

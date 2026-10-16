@@ -6,10 +6,10 @@ extends Node
 ##   Right click your boat with troops selected: board it
 ##   Right click land with a loaded boat selected: sail there and land the troops
 ##   A then click: attack-move     Ctrl+A: select army     Tab: next base
-##   Q W E R: train troops, T Y: train boats (ports only)     Ctrl+1-9 / 1-9: groups
+##   Q W E R T: train troops, Z X: train boats (ports only)     Ctrl+1-9 / 1-9: groups
 
 const DRAG_THRESHOLD := 8.0
-const TRAIN_KEYS := {KEY_Q: "infantry", KEY_W: "ranged", KEY_E: "heavy", KEY_R: "hero", KEY_T: "sloop", KEY_Y: "galleon"}
+const TRAIN_KEYS := {KEY_Q: "infantry", KEY_W: "ranged", KEY_E: "heavy", KEY_R: "healer", KEY_T: "hero", KEY_Z: "sloop", KEY_X: "galleon"}
 
 var game: Game
 var dragging := false

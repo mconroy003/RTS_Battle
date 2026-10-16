@@ -18,6 +18,8 @@ var _started := false
 func _ready() -> void:
 	_args = OS.get_cmdline_user_args()
 	_mode = _args[0] if _args.size() > 0 else "screenshot"
+	Settings.load_settings()
+	Settings.edge_pan_pixels = 0.0  # the test window's mouse must not scroll the camera
 	_detach.call_deferred()
 	get_tree().create_timer(30.0).timeout.connect(func() -> void:
 		print("[%s] TIMEOUT roster=%s" % [_mode, Net.roster])
@@ -100,8 +102,37 @@ func _net_step(game: Game) -> void:
 		get_tree().quit(0)  # stay up a little so the client can report before we disconnect
 
 
+## A line of every unit type for two teams, about to clash, seen up close.
+func _showcase(game: Game) -> void:
+	var sim := game.sim
+	for u in sim.units.duplicate():
+		if u.pos.distance_to(Vector2(40, 52)) < 30.0:
+			u.hp = 0.0
+	sim._remove_dead()
+	var types := ["heavy", "infantry", "infantry", "hero", "ranged", "ranged", "healer"]
+	for i in types.size():
+		var blue := sim._add_unit(game.local_player, types[i], Vector2(30 + i * 2.6, 54 + (2.0 if types[i] in ["ranged", "healer"] else 0.0)))
+		blue.facing = -PI / 2
+		var red := sim._add_unit(1, types[i], Vector2(30 + i * 2.6, 46 - (2.0 if types[i] in ["ranged", "healer"] else 0.0)))
+		red.facing = PI / 2
+	game.camera.look_at_point(Vector2(38, 52), 26.0)
+
+
 func _screenshot_step(game: Game) -> void:
 	var mine := func() -> Array: return game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
+	if _args.size() > 3 and _args[3] in ["units", "boats"]:
+		if _frames == 20:
+			_showcase(game)
+			if _args[3] == "boats":
+				var home := game.sim.zones[0]
+				game.sim._add_unit(game.local_player, "galleon", home.port_pos)
+				game.sim._add_unit(1, "sloop", game.sim.nearest_navigable(home.port_pos + Vector2(8, 3), true))
+				game.camera.look_at_point(home.port_pos + Vector2(3, 4), 30.0)
+		if _frames == int(_args[4]) if _args.size() > 4 else 140:
+			get_viewport().get_texture().get_image().save_png(_args[1])
+			print("saved ", _args[1])
+			get_tree().quit(0)
+		return
 	if _frames == 20:
 		var home := game.training_base()
 		if home.has_port:

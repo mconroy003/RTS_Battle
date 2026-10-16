@@ -67,8 +67,8 @@ func _ready() -> void:
 	head.add_child(_bases)
 	var buttons := UiKit.hbox(8)
 	col.add_child(buttons)
-	var keys := {"infantry": "Q", "ranged": "W", "heavy": "E", "hero": "R", "sloop": "T", "galleon": "Y"}
-	for type in UnitTypes.ORDER:
+	var keys := {"infantry": "Q", "ranged": "W", "heavy": "E", "healer": "R", "hero": "T", "sloop": "Z", "galleon": "X"}
+	for type in UnitTypes.LAND_ORDER + UnitTypes.NAVAL_ORDER:
 		var s := UnitTypes.get_stats(type)
 		var b := Button.new()
 		b.text = "%s  [%s]\n%d gold · %ds" % [s.name, keys[type], s.cost, s.time]
@@ -91,7 +91,7 @@ func _ready() -> void:
 	right.add_child(menu_btn)
 	var help_panel := UiKit.panel()
 	help_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	help_panel.add_child(UiKit.label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a country, then Q W E R: train\nPorts: T sloop (5), Y galleon (10)\nRight-click your boat: board it\nLoaded boat + right-click land: land troops\nRight-click with country selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, UiKit.MUTED))
+	help_panel.add_child(UiKit.label("Drag: select units\nRight-click: move / attack\nA + click: attack-move\nClick a country, then Q W E R T: train\nPorts: Z sloop (5), X galleon (10)\nRight-click your boat: board it\nLoaded boat + right-click land: land troops\nRight-click with country selected: rally point\nTab: next base   Ctrl+A: all units\nCtrl+1-9: save group   1-9: recall\nScroll: zoom   Arrows / edges: pan", 13, UiKit.MUTED))
 	right.add_child(help_panel)
 
 	# Minimap, bottom left
@@ -251,6 +251,7 @@ func _tooltip(type: String) -> String:
 		"infantry": return "Sturdy front line. Strong against Archers."
 		"ranged": return "Fragile, attacks from range. Strong against Heavy."
 		"heavy": return "Slow and tough. Strong against Infantry."
+		"healer": return "Heals the most-wounded ally nearby. Can't attack."
 		"sloop": return "Fast, unarmed transport. Carries 5 troops."
 		"galleon": return "Slow warship. Carries 10 troops and sinks other boats."
 		_: return "One per player. Nearby allies deal +20% damage."

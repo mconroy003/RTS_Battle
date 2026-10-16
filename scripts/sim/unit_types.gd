@@ -3,8 +3,9 @@ extends RefCounted
 ## Unit stats. All balance numbers live here.
 
 ## Index order matters: snapshots send units as an index into this list.
-const ORDER := ["infantry", "ranged", "heavy", "hero", "sloop", "galleon"]
-const LAND_ORDER := ["infantry", "ranged", "heavy", "hero"]
+const ORDER := ["infantry", "ranged", "heavy", "hero", "sloop", "galleon", "healer"]
+## Land units in training-button order.
+const LAND_ORDER := ["infantry", "ranged", "heavy", "healer", "hero"]
 const NAVAL_ORDER := ["sloop", "galleon"]
 
 const DATA := {
@@ -22,6 +23,12 @@ const DATA := {
 		"name": "Heavy", "cost": 115, "time": 6.5, "hp": 340.0, "dmg": 38.0, "range": 0.8,
 		"cooldown": 1.7, "speed": 4.2, "radius": 1.3, "strong_vs": "infantry", "unique": false,
 		"naval": false, "capacity": 0,
+	},
+	# Heals the most-wounded ally in range; never attacks.
+	"healer": {
+		"name": "Healer", "cost": 70, "time": 4.0, "hp": 75.0, "dmg": 0.0, "range": 0.0,
+		"cooldown": 1.4, "speed": 6.2, "radius": 0.8, "strong_vs": "", "unique": false,
+		"naval": false, "capacity": 0, "heal": 16.0, "heal_range": 7.0,
 	},
 	"hero": {
 		"name": "Hero", "cost": 350, "time": 11.0, "hp": 560.0, "dmg": 48.0, "range": 0.8,

@@ -29,6 +29,7 @@ func _init() -> void:
 	_test_pathfinding_stays_on_land()
 	_test_boat_transport()
 	_test_naval_combat()
+	_test_healer()
 	_test_elimination()
 	_test_alliances()
 	_test_snapshot_mirror()
@@ -297,6 +298,25 @@ func _test_naval_combat() -> void:
 	_check(not sloop.is_alive() and not rider.is_alive(), "galleon sinks the sloop, and its passenger goes down too")
 	var expected := roundi((UnitTypes.get_stats("sloop").cost + UnitTypes.get_stats("infantry").cost) * Simulation.KILL_BOUNTY)
 	_check(bounty[0] == expected, "sinking a loaded boat pays for the boat and its passenger (%d gold)" % bounty[0])
+
+
+func _test_healer() -> void:
+	print("healer")
+	var sim := _duel()
+	var medic := sim._add_unit(0, "healer", Vector2(26, 44))  # at home, away from guards
+	var hurt: SimUnit = _of_type(sim, 0, "infantry")[0]
+	hurt.pos = Vector2(31, 44)
+	sim._go_idle(hurt)
+	hurt.hp = 40.0
+	_check(not sim.can_attack(medic, hurt) and not UnitTypes.can_attack(medic.stats, sim.units_of(1)[0].stats), "healers never attack")
+	_run(sim, 4.0)
+	_check(hurt.hp > 70.0, "a healer heals a wounded ally nearby (40 -> %.0f hp)" % hurt.hp)
+	hurt.pos = medic.pos + Vector2(10, 0)  # just outside heal range: the healer walks over
+	hurt.hp = 40.0
+	_run(sim, 4.0)
+	_check(hurt.hp > 40.0, "and walks over to wounded allies a little further away")
+	_run(sim, 20.0)
+	_check(is_equal_approx(hurt.hp, hurt.stats.hp), "never heals above full health")
 
 
 func _test_elimination() -> void:

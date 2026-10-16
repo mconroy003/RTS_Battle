@@ -65,7 +65,8 @@ static func box(x: float, y: float, z: float) -> BoxMesh:
 	return _meshes[key]
 
 
-static func cylinder(top: float, bottom: float, height: float, sides := 8) -> CylinderMesh:
+## Cylinder or cone (top = 0), flat-shaded so each side is a crisp facet.
+static func cylinder(top: float, bottom: float, height: float, sides := 8) -> Mesh:
 	var key := "cyl%s,%s,%s,%s" % [top, bottom, height, sides]
 	if not _meshes.has(key):
 		var m := CylinderMesh.new()
@@ -74,11 +75,12 @@ static func cylinder(top: float, bottom: float, height: float, sides := 8) -> Cy
 		m.height = height
 		m.radial_segments = sides
 		m.rings = 1
-		_meshes[key] = m
+		_meshes[key] = _facet(m)
 	return _meshes[key]
 
 
-static func sphere(radius: float, sides := 8, hemisphere := false) -> SphereMesh:
+## Low-poly ball (or dome), flat-shaded.
+static func sphere(radius: float, sides := 8, hemisphere := false) -> Mesh:
 	var key := "sph%s,%s,%s" % [radius, sides, hemisphere]
 	if not _meshes.has(key):
 		var m := SphereMesh.new()
@@ -87,8 +89,27 @@ static func sphere(radius: float, sides := 8, hemisphere := false) -> SphereMesh
 		m.radial_segments = sides
 		m.rings = maxi(3, sides / 2)
 		m.is_hemisphere = hemisphere
-		_meshes[key] = m
+		_meshes[key] = _facet(m)
 	return _meshes[key]
+
+
+## Triangular prism (a wedge), e.g. for hull bows, roofs and blades. Point faces +Y.
+static func wedge(x: float, y: float, z: float) -> Mesh:
+	var key := "wedge%s,%s,%s" % [x, y, z]
+	if not _meshes.has(key):
+		var m := PrismMesh.new()
+		m.size = Vector3(x, y, z)
+		_meshes[key] = _facet(m)
+	return _meshes[key]
+
+
+## Split shared vertices so every face gets its own normal: the faceted low-poly look.
+static func _facet(m: PrimitiveMesh) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.create_from(m, 0)
+	st.deindex()
+	st.generate_normals()
+	return st.commit()
 
 
 ## Flat ring lying on the ground. `sides` = 6 gives a hexagon.

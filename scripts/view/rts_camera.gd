@@ -11,6 +11,7 @@ const PAN_SPEED := 0.9  # map units per second, per unit of camera distance
 var focus := Vector2(30, 30)
 var distance := 60.0
 var map_size := Vector2(100, 60)
+var _shake := 0.0
 
 
 func _ready() -> void:
@@ -20,7 +21,16 @@ func _ready() -> void:
 	apply()
 
 
+## Brief camera shake for big impacts (cannonballs, a hero falling).
+func shake(amount: float) -> void:
+	_shake = minf(1.0, maxf(_shake, amount))
+
+
 func _process(delta: float) -> void:
+	if _shake > 0.0:
+		_shake = maxf(0.0, _shake - delta * 2.5)
+		h_offset = randf_range(-1.0, 1.0) * _shake * 0.35
+		v_offset = randf_range(-1.0, 1.0) * _shake * 0.35
 	var dir := Vector2(
 		float(Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_LEFT)),
 		float(Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_UP)))

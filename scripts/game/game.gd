@@ -259,9 +259,13 @@ func _on_unit_died(u: SimUnit) -> void:
 	selected.erase(u.id)
 	var view: UnitView = unit_views.get(u.id)
 	if view != null:
-		view.queue_free()
 		unit_views.erase(u.id)
-	FxRing.spawn(_match_root, u.pos, Palette.player_color(u.owner, "light"), 1.6, 0.6)
+		if u.is_deployed():
+			view.die()  # falls over, then removes itself
+		else:
+			view.queue_free()  # lost at sea with its boat
+	if u.type == "hero" or u.type == "galleon":
+		_shake_if_visible(u.pos, 0.5)
 
 
 func _on_zone_captured(z: SimZone, player: int) -> void:
@@ -302,22 +306,45 @@ func _render_arrows() -> void:
 		var arrow: Node3D = _arrows.get(s.id)
 		if arrow == null:
 			arrow = Node3D.new()
-			if s.cannon:
+			if s.kind == "heal":
+				Palette.part(arrow, Palette.sphere(0.35, 6), Palette.flat(Color("9dff8a"), 0.9), Vector3.ZERO, Vector3.ZERO, false)
+			elif s.kind == "cannon":
 				Palette.part(arrow, Palette.sphere(0.3, 6), Palette.mat(Color("2a2f34")), Vector3.ZERO)
 			else:
 				Palette.part(arrow, Palette.box(0.06, 0.06, 1.0), Palette.mat(Color("f3ead2")), Vector3.ZERO)
+			arrow.set_meta("kind", s.kind)
 			_match_root.add_child(arrow)
 			_arrows[s.id] = arrow
 		var p: float = minf(1.0, s.t / s.dur)
-		var here := _arc_point(s.from, s.last, p, s.cannon)
-		var ahead := _arc_point(s.from, s.last, minf(1.0, p + 0.05), s.cannon)
+		var here := _arc_point(s.from, s.last, p, s.kind == "cannon")
+		var ahead := _arc_point(s.from, s.last, minf(1.0, p + 0.05), s.kind == "cannon")
 		arrow.position = here
 		if here.distance_to(ahead) > 0.01:
 			arrow.look_at(ahead, Vector3.UP)
 	for id in _arrows.keys():
 		if not live.has(id):
-			_arrows[id].queue_free()
+			var arrow: Node3D = _arrows[id]
+			_impact(arrow.get_meta("kind", "arrow"), arrow.position)
+			arrow.queue_free()
 			_arrows.erase(id)
+
+
+## What a projectile does when it lands.
+func _impact(kind: String, at: Vector3) -> void:
+	match kind:
+		"heal":
+			Effects.heal(_match_root, Vector3(at.x, 0.0, at.z))
+		"cannon":
+			if sim.map.is_sea(Vector2(at.x, at.z)):
+				Effects.splash(_match_root, at, 1.2)
+			Effects.explosion(_match_root, at)
+			_shake_if_visible(Vector2(at.x, at.z), 0.25)
+
+
+func _shake_if_visible(p: Vector2, amount: float) -> void:
+	var at := Vector3(p.x, 0, p.y)
+	if not camera.is_position_behind(at) and get_viewport().get_visible_rect().has_point(camera.unproject_position(at)):
+		camera.shake(amount)
 
 
 func _arc_point(from: Vector2, to: Vector2, p: float, cannon := false) -> Vector3:
