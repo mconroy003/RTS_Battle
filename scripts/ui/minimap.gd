@@ -2,10 +2,10 @@ class_name Minimap
 extends Control
 ## Overview of the whole map: land and sea, borders, who owns each country, every unit,
 ## and the area the camera is looking at.
-##   Left-click or drag: move the camera there.
-##   Right-click: order the selected units there (same as right-clicking the ground).
+##   Tap or drag: move the camera there.
+##   Right-click (PC): order the selected units there.
 
-const WIDTH := 270.0
+const WIDTH := 230.0
 const SEA := Color("2c5f80")
 const LAND := Color("6f9a4c")
 const BORDER := Color("33402a")

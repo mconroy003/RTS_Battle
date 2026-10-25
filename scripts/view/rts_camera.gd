@@ -1,6 +1,7 @@
 class_name RtsCamera
 extends Camera3D
-## Angled RTS camera. Pan with arrow keys, screen edges, or middle-mouse drag; scroll to zoom.
+## Angled RTS camera. Touch panning and pinch zoom go through pan_screen / zoom_at;
+## on a PC, arrow keys, middle-mouse drag and the scroll wheel also work.
 ## Edge-scroll size and pan speed come from Settings.
 
 const PITCH_DEG := 66.0
@@ -55,9 +56,9 @@ func _process(delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_zoom_at(event.position, 0.88)
+			zoom_at(event.position, 0.88)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_zoom_at(event.position, 1.0 / 0.88)
+			zoom_at(event.position, 1.0 / 0.88)
 	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
 		var before = screen_to_ground(event.position - event.relative)
 		var after = screen_to_ground(event.position)
@@ -91,7 +92,17 @@ func screen_to_ground(screen: Vector2) -> Variant:
 	return Vector2(hit.x, hit.z)
 
 
-func _zoom_at(screen: Vector2, factor: float) -> void:
+## Drag the map so the ground under screen point `from` ends up under `to` (finger panning).
+func pan_screen(from: Vector2, to: Vector2) -> void:
+	var before = screen_to_ground(from)
+	var after = screen_to_ground(to)
+	if before != null and after != null:
+		focus += before - after
+		apply()
+
+
+## Zoom by `factor` (below 1 zooms in) keeping the ground under `screen` in place.
+func zoom_at(screen: Vector2, factor: float) -> void:
 	var before = screen_to_ground(screen)
 	distance *= factor
 	apply()

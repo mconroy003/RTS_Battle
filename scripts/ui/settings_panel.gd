@@ -11,12 +11,6 @@ func _ready() -> void:
 	col.custom_minimum_size = Vector2(360, 0)
 	add_child(col)
 	col.add_child(UiKit.title("Settings", 24))
-	_slider(col, "Edge scroll area", 0, 200, 5, Settings.edge_pan_pixels,
-		func(v: float) -> String: return "Off" if v == 0 else "%d px" % v,
-		func(v: float) -> void: Settings.edge_pan_pixels = v)
-	_slider(col, "Camera pan speed", 0.3, 2.5, 0.1, Settings.pan_speed,
-		func(v: float) -> String: return "%.1fx" % v,
-		func(v: float) -> void: Settings.pan_speed = v)
 	_slider(col, "Sound effects", 0.0, 1.0, 0.05, Settings.sfx_volume,
 		func(v: float) -> String: return "Off" if v == 0 else "%d%%" % int(v * 100),
 		func(v: float) -> void: Settings.sfx_volume = v)

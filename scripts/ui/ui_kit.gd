@@ -99,7 +99,7 @@ static func button(text: String, on_press: Callable, min_width := 0.0) -> Button
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(min_width, 36)
+	b.custom_minimum_size = Vector2(min_width, 48)  # finger-sized
 	b.pressed.connect(func() -> void: Audio.play("click"))
 	b.pressed.connect(on_press)
 	return b

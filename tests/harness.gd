@@ -177,6 +177,10 @@ func _showcase(game: Game) -> void:
 
 func _screenshot_step(game: Game) -> void:
 	var mine := func() -> Array: return game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
+	if _args.size() > 3 and _args[3] == "touch":
+		if _frames == 30:
+			_touch_test(game)
+		return
 	if _args.size() > 3 and _args[3] in ["units", "boats"]:
 		if _frames == 20:
 			_showcase(game)
@@ -246,3 +250,130 @@ func _screenshot_step(game: Game) -> void:
 		get_viewport().get_texture().get_image().save_png(path)
 		print("saved ", path)
 		get_tree().quit(0)
+
+
+# ---------------------------------------------------------------- touch gestures
+
+func _finger(index: int, at: Vector2, pressed: bool) -> void:
+	var t := InputEventScreenTouch.new()
+	t.index = index
+	t.position = at
+	t.pressed = pressed
+	Input.parse_input_event(t)
+
+
+func _slide(index: int, from: Vector2, to: Vector2) -> void:
+	var d := InputEventScreenDrag.new()
+	d.index = index
+	d.position = to
+	d.relative = to - from
+	Input.parse_input_event(d)
+
+
+func _wait(frames := 2) -> void:
+	for i in frames:
+		await get_tree().process_frame
+
+
+func _check(name: String, ok: bool, detail := "") -> void:
+	print("[touch] %s  %s  %s" % ["ok  " if ok else "FAIL", name, detail])
+	if not ok:
+		set_meta("failed", true)
+
+
+## Feeds real touch events through the input pipeline and checks what they did.
+func _touch_test(game: Game) -> void:
+	var cam := game.camera
+	var home := game.training_base()
+	cam.look_at_point(home.pos + Vector2(6, 4), 45.0)
+	await _wait(3)
+
+	# One-finger drag pans.
+	var focus := cam.focus
+	_finger(0, Vector2(800, 300), true)
+	for i in range(1, 11):
+		_slide(0, Vector2(800 - (i - 1) * 20, 300), Vector2(800 - i * 20, 300))
+		await _wait(1)
+	_finger(0, Vector2(600, 300), false)
+	await _wait()
+	_check("drag pans the camera", cam.focus.x > focus.x + 3.0, "%s -> %s" % [focus, cam.focus])
+	_check("drag doesn't select", game.selected.is_empty())
+
+	# Pinch out zooms in.
+	var dist := cam.distance
+	_finger(0, Vector2(700, 300), true)
+	_finger(1, Vector2(900, 300), true)
+	for i in range(1, 6):
+		_slide(0, Vector2(700 - (i - 1) * 20, 300), Vector2(700 - i * 20, 300))
+		_slide(1, Vector2(900 + (i - 1) * 20, 300), Vector2(900 + i * 20, 300))
+		await _wait(1)
+	_finger(0, Vector2(600, 300), false)
+	_finger(1, Vector2(1000, 300), false)
+	await _wait()
+	_check("pinch zooms in", cam.distance < dist - 3.0, "%.1f -> %.1f" % [dist, cam.distance])
+	_check("pinch doesn't select or order", game.selected.is_empty())
+
+	cam.look_at_point(home.pos + Vector2(6, 4), 45.0)
+	await _wait(3)
+	var land := game.sim.units_of(game.local_player).filter(func(u: SimUnit) -> bool: return not u.naval)
+	var u: SimUnit = land[0]
+	var view: UnitView = game.unit_views[u.id]
+	var at := cam.unproject_position(view.global_position + Vector3(0, 1, 0))
+
+	# Tap a unit: select it.
+	_finger(0, at, true)
+	await _wait()
+	_finger(0, at, false)
+	await _wait()
+	_check("tap selects a unit", game.selected.size() == 1, "selected %d" % game.selected.size())
+
+	# Tap the map: move there.
+	await get_tree().create_timer(0.5).timeout  # don't count as a double tap
+	var spot := Vector2(1300, 250)
+	var ground: Vector2 = cam.screen_to_ground(spot)
+	_finger(0, spot, true)
+	await _wait()
+	_finger(0, spot, false)
+	await get_tree().create_timer(0.3).timeout  # let the simulation tick
+	_check("tap the map orders a move", u.order.get("kind", "") != "idle" or u.moving, "order %s" % u.order)
+	_check("move goes where you tapped", u.path.size() > 0 and u.path[u.path.size() - 1].distance_to(ground) < 4.0, "end %s vs %s" % [u.path[u.path.size() - 1] if u.path.size() > 0 else null, ground])
+
+	# Double-tap a unit: all of that type on screen.
+	game.clear_selection()
+	at = cam.unproject_position(view.global_position + Vector3(0, 1, 0))
+	for i in 2:
+		_finger(0, at, true)
+		await _wait()
+		_finger(0, at, false)
+		await _wait()
+	var same := game.selected.keys().all(func(id: int) -> bool: return game.sim.get_unit(id).type == u.type)
+	_check("double-tap selects that type", game.selected.size() >= 1 and same, "%d %s selected" % [game.selected.size(), u.type])
+
+	# Tap empty ground with nothing selected: nothing happens.
+	game.clear_selection()
+	await get_tree().create_timer(0.5).timeout
+
+	# Hold, then drag: box-select everything.
+	var a := Vector2(230, 90)  # clear of the HUD panels
+	var b := Vector2(1420, 470)
+	_finger(0, a, true)
+	await get_tree().create_timer(0.55).timeout
+	_check("holding starts a selection box", game.input.dragging)
+	for i in range(1, 11):
+		_slide(0, a.lerp(b, (i - 1) / 10.0), a.lerp(b, i / 10.0))
+		await _wait(1)
+	_finger(0, b, false)
+	await _wait()
+	_check("box-select picks up several units", game.selected.size() > 3, "selected %d" % game.selected.size())
+
+	# Attack-move button arms; the next tap orders an attack-move.
+	game.attack_move_armed = true
+	_finger(0, spot, true)
+	await _wait()
+	_finger(0, spot, false)
+	await get_tree().create_timer(0.3).timeout
+	_check("armed tap issues an attack-move", not game.attack_move_armed and u.order.get("kind", "") == "amove", "order %s" % u.order.get("kind", ""))
+
+	print("[touch] %s" % ("FAILED" if has_meta("failed") else "ALL PASSED"))
+	get_viewport().get_texture().get_image().save_png(_args[1])
+	get_tree().quit(1 if has_meta("failed") else 0)

@@ -67,10 +67,6 @@ func _draw() -> void:
 		var r := Rect2(input.drag_start, Vector2.ZERO).expand(input.drag_end)
 		draw_rect(r, Color(Palette.SELECT, 0.12))
 		draw_rect(r, Palette.SELECT, false, 1.0)
-	if game.attack_move_armed:
-		var m := get_local_mouse_position()
-		draw_arc(m, 10, 0, TAU, 24, Palette.GOLD, 2.0)
-		draw_string(font, m + Vector2(14, -8), "Attack-move", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Palette.GOLD)
 
 
 func _text_centered(font: Font, at: Vector2, text: String, size: int, color: Color) -> void:

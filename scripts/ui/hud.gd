@@ -1,13 +1,16 @@
 class_name Hud
 extends CanvasLayer
-## In-game interface, WC3-style:
-##   top bar      gold, income, army, countries; Scores / Menu / Help buttons
+## In-game interface, sized for fingers:
+##   top bar      gold, income, army, countries; Scores / Help / Menu buttons
+##   right column Army (select all), Next country, control groups 1-5
+##                (tap: select, tap twice: jump there, hold: save the selection)
 ##   bottom bar   minimap | selection panel (unit card, group portraits, or country card)
 ##                | command card (train buttons, or unit commands)
 ##   overlays     toasts, "no countries" countdown, scoreboard, help, menu, end screen
 
-const CARD := Vector2(68, 68)
-const KEYS := {"infantry": "Q", "ranged": "W", "heavy": "E", "healer": "R", "hero": "T", "sloop": "Z", "galleon": "X"}
+const CARD := Vector2(84, 84)
+const GROUPS := 5
+const HOLD_TO_SAVE := 0.45
 const DESCRIPTIONS := {
 	"infantry": "Sturdy front-line soldier. Strong against Archers.",
 	"ranged": "Crossbowman. Fragile, attacks from range, can shoot boats. Strong against Heavy.",
@@ -30,8 +33,11 @@ var _help: PanelContainer
 var _toasts: VBoxContainer
 var _warning: Label
 var _selection: VBoxContainer
-var _group_row: HBoxContainer
-var _groups_key := ""
+var _group_col: VBoxContainer
+var _groups_key := "-"  # anything but "" so the first refresh labels the buttons
+var _group_down := {}  # group number -> time its button was pressed
+var _armed_banner: Label
+var _attack_btn: Button
 var _commands: GridContainer
 var _command_title: Label
 var _menu: Control
@@ -67,6 +73,7 @@ func _ready() -> void:
 	add_child(root)
 	_build_top_bar(root)
 	_build_bottom_bar(root)
+	_build_side_column(root)
 	_build_scores(root)
 	_build_help(root)
 
@@ -83,6 +90,15 @@ func _ready() -> void:
 	_warning.add_theme_constant_override("outline_size", 6)
 	_warning.add_theme_color_override("font_outline_color", Color.BLACK)
 	root.add_child(_warning)
+
+	# "Tap the map to ..." while attack-move or a rally point is waiting for a tap.
+	_armed_banner = UiKit.label("", 20, UiKit.GOLD)
+	_armed_banner.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 150)
+	_armed_banner.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_armed_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_armed_banner.add_theme_constant_override("outline_size", 6)
+	_armed_banner.add_theme_color_override("font_outline_color", Color.BLACK)
+	root.add_child(_armed_banner)
 
 	_build_menu(root)
 	_build_end_screen(root)
@@ -110,9 +126,9 @@ func _build_top_bar(root: Control) -> void:
 	right.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 10)
 	right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	root.add_child(right)
-	right.add_child(UiKit.button("Scores (F2)", toggle_scores))
-	right.add_child(UiKit.button("Help (F1)", toggle_help))
-	right.add_child(UiKit.button("Menu (F10)", toggle_menu))
+	for b in [UiKit.button("Scores", toggle_scores), UiKit.button("Help", toggle_help), UiKit.button("Menu", toggle_menu)]:
+		b.custom_minimum_size = Vector2(96, 48)
+		right.add_child(b)
 
 
 func _build_bottom_bar(root: Control) -> void:
@@ -128,14 +144,10 @@ func _build_bottom_bar(root: Control) -> void:
 
 	var sel_panel := UiKit.panel()
 	sel_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sel_panel.custom_minimum_size = Vector2(0, 186)
+	sel_panel.custom_minimum_size = Vector2(0, 150)
 	bar.add_child(sel_panel)
-	var sel_col := UiKit.vbox(6)
-	sel_panel.add_child(sel_col)
-	_group_row = UiKit.hbox(4)
-	sel_col.add_child(_group_row)
 	_selection = UiKit.vbox(6)
-	sel_col.add_child(_selection)
+	sel_panel.add_child(_selection)
 
 	var cmd_panel := UiKit.panel()
 	bar.add_child(cmd_panel)
@@ -149,6 +161,58 @@ func _build_bottom_bar(root: Control) -> void:
 	_commands.add_theme_constant_override("v_separation", 6)
 	_commands.custom_minimum_size = Vector2(CARD.x * 4 + 18, CARD.y * 2 + 6)
 	cmd_col.add_child(_commands)
+
+
+## Big always-there buttons down the right edge (under the right thumb), between the
+## top buttons and the command card: select army, next country, control groups.
+func _build_side_column(root: Control) -> void:
+	var col := UiKit.vbox(6)
+	col.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 10)
+	col.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	col.offset_top = 66
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(col)
+	col.add_child(_side_button("Army", "Select your whole army", func() -> void:
+		Audio.play("click")
+		game.select_units(game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id), false)))
+	col.add_child(_side_button("Next\ncountry", "Jump to your next country to train there", func() -> void:
+		Audio.play("click")
+		game.cycle_base()))
+	_group_col = UiKit.vbox(6)
+	_group_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(_group_col)
+	for n in range(1, GROUPS + 1):
+		var b := _side_button("", "", Callable())
+		b.set_meta("group", n)
+		b.button_down.connect(func() -> void: _group_down[n] = Time.get_ticks_msec() / 1000.0)
+		b.button_up.connect(_group_released.bind(n))
+		_group_col.add_child(b)
+
+
+func _side_button(text: String, tip: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.tooltip_text = tip
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(96, 52)
+	b.add_theme_font_size_override("font_size", 15)
+	if action.is_valid():
+		b.pressed.connect(action)
+	return b
+
+
+## Tap a group button to select it (twice to jump there); hold it to save the selection.
+func _group_released(n: int) -> void:
+	var held := Time.get_ticks_msec() / 1000.0 - float(_group_down.get(n, 0.0))
+	if held >= HOLD_TO_SAVE:
+		if not game.selected.is_empty():
+			game.save_group(n)
+			Input.vibrate_handheld(30)
+	elif game.groups.has(n):
+		game.recall_group(n)
+	else:
+		toast("Select units, then hold %d to save them as group %d" % [n, n])
+	_groups_key = ""
 
 
 func _build_scores(root: Control) -> void:
@@ -174,18 +238,17 @@ func _build_help(root: Control) -> void:
 	_help.add_child(col)
 	col.add_child(UiKit.title("Controls", 16))
 	col.add_child(UiKit.label(
-		"Drag: select units      Right-click: move / attack\n" +
-		"A + click: attack-move      S: stop\n" +
-		"Click a country, then Q W E R T: train troops\n" +
-		"Ports: Z sloop (carries 5), X galleon (carries 10)\n" +
-		"Right-click your boat: board it\n" +
-		"Loaded boat + right-click land: land the troops\n" +
-		"Country selected + right-click: set rally point\n" +
-		"Tab: next country   Ctrl+A: all units\n" +
-		"Ctrl+1-9: save control group   Shift+1-9: add to it\n" +
-		"1-9: select group   tap twice: jump camera to it\n" +
-		"Scroll: zoom   Arrows / screen edges: pan\n" +
-		"Esc: deselect / menu   F2: scores   F10: menu", 13, UiKit.MUTED))
+		"Tap a unit: select it   Double-tap: all of that type on screen\n" +
+		"Hold, then drag: box-select   Army button: select everything\n" +
+		"Tap the map: move there   Tap an enemy: attack it\n" +
+		"Attack move button, then tap: fight along the way\n" +
+		"Tap one of your countries (nothing selected): train there\n" +
+		"Ports train boats: sloop carries 5, galleon carries 10\n" +
+		"Troops selected + tap your boat: board it\n" +
+		"Loaded boat selected + tap land: land the troops\n" +
+		"Group buttons: hold to save, tap to select, tap twice to jump\n" +
+		"Drag: pan   Pinch: zoom   Minimap: jump there\n" +
+		"Back / Deselect: clear the selection", 15, UiKit.MUTED))
 
 
 func _build_menu(root: Control) -> void:
@@ -296,6 +359,7 @@ func refresh() -> void:
 	_refresh_groups()
 	_refresh_selection()
 	_refresh_commands()
+	_refresh_armed()
 	_update_live_bars()
 	if _scores.visible:
 		_refresh_scores()
@@ -329,36 +393,37 @@ func _update_live_bars() -> void:
 
 # ---------------------------------------------------------------- control groups
 
-## One small button per control group: click selects it, a quick second click jumps there.
+## Label the group buttons: "1 · 12" for a saved group, a dim "1 +" for an empty one.
 func _refresh_groups() -> void:
 	var key := ""
-	for n in range(1, 10):
+	for n in range(1, GROUPS + 1):
 		if game.groups.has(n):
 			key += "%d:%d," % [n, game.group_members(n).size()]
 	if key == _groups_key:
 		return
 	_groups_key = key
-	for c in _group_row.get_children():
-		c.queue_free()
-	if key.is_empty():
-		_group_row.add_child(UiKit.label("Ctrl+1-9 saves the selection as a control group.", 12, UiKit.MUTED))
-		return
-	for n in range(1, 10):
-		if not game.groups.has(n):
-			continue
-		var members := game.group_members(n)
-		var b := Button.new()
-		b.text = "%d · %d" % [n, members.size()]
-		b.focus_mode = Control.FOCUS_NONE
-		b.add_theme_font_size_override("font_size", 13)
-		b.custom_minimum_size = Vector2(76, 30)
-		var first: SimUnit = game.sim.get_unit(members[0])
-		if first != null:
-			b.icon = game.portraits.get_portrait(first.type, first.owner)
-			b.expand_icon = true
-		b.tooltip_text = "Group %d (%d units)\nClick or press %d: select\nDouble-click or tap %d twice: jump camera there" % [n, members.size(), n, n]
-		b.pressed.connect(game.recall_group.bind(n))
-		_group_row.add_child(b)
+	for b in _group_col.get_children():
+		var n: int = b.get_meta("group")
+		var members := game.group_members(n) if game.groups.has(n) else []
+		b.text = "%d · %d" % [n, members.size()] if not members.is_empty() else "%d  +" % n
+		b.modulate = Color.WHITE if not members.is_empty() else Color(1, 1, 1, 0.55)
+		b.icon = null
+		if not members.is_empty():
+			var first: SimUnit = game.sim.get_unit(members[0])
+			if first != null:
+				b.icon = game.portraits.get_portrait(first.type, first.owner)
+				b.expand_icon = true
+
+
+func _refresh_armed() -> void:
+	if game.attack_move_armed:
+		_armed_banner.text = "Tap the map to attack-move"
+	elif game.input.rally_armed:
+		_armed_banner.text = "Tap the map to set where new troops gather"
+	else:
+		_armed_banner.text = ""
+	if _attack_btn != null and is_instance_valid(_attack_btn):
+		_attack_btn.modulate = UiKit.GOLD if game.attack_move_armed else Color.WHITE
 
 
 # ---------------------------------------------------------------- selection panel
@@ -386,7 +451,7 @@ func _refresh_selection() -> void:
 	elif base != null:
 		_country_card(base)
 	else:
-		_selection.add_child(UiKit.label("Select units, or click one of your countries to train troops.", 15, UiKit.MUTED))
+		_selection.add_child(UiKit.label("Tap a unit or hold and drag to select. Tap one of your countries to train troops.", 15, UiKit.MUTED))
 
 
 func _unit_card(u: SimUnit) -> void:
@@ -395,7 +460,7 @@ func _unit_card(u: SimUnit) -> void:
 	var s := u.stats
 	var row := UiKit.hbox(14)
 	_selection.add_child(row)
-	row.add_child(_portrait(u.type, u.owner, Vector2(120, 120)))
+	row.add_child(_portrait(u.type, u.owner, Vector2(100, 100)))
 	var col := UiKit.vbox(4)
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(col)
@@ -423,13 +488,13 @@ func _unit_card(u: SimUnit) -> void:
 
 
 func _group_card(ids: Array) -> void:
-	_selection.add_child(UiKit.label("%d units selected · click a portrait to select just that unit" % ids.size(), 13, UiKit.MUTED))
+	_selection.add_child(UiKit.label("%d units selected · tap a portrait to select just that unit" % ids.size(), 13, UiKit.MUTED))
 	var grid := GridContainer.new()
-	grid.columns = 12
+	grid.columns = 10
 	grid.add_theme_constant_override("h_separation", 4)
 	grid.add_theme_constant_override("v_separation", 4)
 	_selection.add_child(grid)
-	for id in ids.slice(0, 24):
+	for id in ids.slice(0, 20):
 		var u := game.sim.get_unit(id)
 		if u == null:
 			continue
@@ -438,7 +503,7 @@ func _group_card(ids: Array) -> void:
 		var b := Button.new()
 		b.icon = game.portraits.get_portrait(u.type, u.owner)
 		b.expand_icon = true
-		b.custom_minimum_size = Vector2(52, 52)
+		b.custom_minimum_size = Vector2(48, 48)
 		b.focus_mode = Control.FOCUS_NONE
 		b.tooltip_text = u.stats.name
 		b.pressed.connect(func() -> void: game.select_units([id], false))
@@ -458,7 +523,7 @@ func _country_card(z: SimZone) -> void:
 	var tier_name: String = ["", "Outer country", "Middle country", "Great prize"][clampi(z.tier, 1, 3)]
 	col.add_child(UiKit.label("%s · +%.1f gold / s%s" % [tier_name, z.value, " · Port" if z.has_port else ""], 14))
 	if z.queue.is_empty():
-		col.add_child(UiKit.label("Nothing training. Use the buttons on the right or Q W E R T.", 13, UiKit.MUTED))
+		col.add_child(UiKit.label("Nothing training. Tap a unit on the right to train it.", 13, UiKit.MUTED))
 	else:
 		var q := UiKit.hbox(6)
 		col.add_child(q)
@@ -470,7 +535,12 @@ func _country_card(z: SimZone) -> void:
 			if i == 0:
 				_queue_bar = UiKit.bar(UiKit.GOLD, 5)
 				cell.add_child(_queue_bar)
-	col.add_child(UiKit.label("Right-click the map with this country selected to set where new troops gather.", 12, UiKit.MUTED))
+	var rally := UiKit.button("Set rally point", func() -> void:
+		Audio.play("click")
+		game.input.rally_armed = true)
+	rally.custom_minimum_size = Vector2(170, 44)
+	rally.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	col.add_child(rally)
 
 
 func _portrait(type: String, owner: int, size: Vector2) -> TextureRect:
@@ -500,8 +570,12 @@ func _refresh_commands() -> void:
 			_command_title.text = "SPECTATING" if game.spectating else ""
 		elif units_mode:
 			_command_title.text = "COMMANDS"
-			_commands.add_child(_command_button("Attack\nmove", "A", "Move, fighting anything on the way.", func() -> void: game.attack_move_armed = true))
-			_commands.add_child(_command_button("Stop", "S", "Stop and hold position.", game.stop_selected))
+			_attack_btn = _command_button("Attack\nmove", "Then tap the map: move, fighting anything on the way.", func() -> void: game.attack_move_armed = not game.attack_move_armed)
+			_commands.add_child(_attack_btn)
+			_commands.add_child(_command_button("Stop", "Stop and hold position.", game.stop_selected))
+			_commands.add_child(_command_button("Deselect", "Clear the selection.", func() -> void:
+				game.attack_move_armed = false
+				game.clear_selection()))
 		else:
 			_command_title.text = ("TRAIN AT %s" % base.name.to_upper()) if base != null else "NO COUNTRIES TO TRAIN AT"
 			var types: Array = UnitTypes.LAND_ORDER.duplicate()
@@ -523,23 +597,22 @@ func _train_button(type: String) -> Button:
 	b.focus_mode = Control.FOCUS_NONE
 	b.icon = game.portraits.get_portrait(type, game.local_player)
 	b.expand_icon = true
-	b.tooltip_text = "%s  [%s]\n%d gold · %ds to train\n%s" % [s.name, KEYS[type], s.cost, s.time, DESCRIPTIONS[type]]
+	b.tooltip_text = "%s\n%d gold · %ds to train\n%s" % [s.name, s.cost, s.time, DESCRIPTIONS[type]]
 	b.pressed.connect(game.request_train.bind(type))
-	_corner_label(b, KEYS[type], Vector2(4, 2))
-	_corner_label(b, str(s.cost), Vector2(4, CARD.y - 18), UiKit.GOLD)
+	_corner_label(b, s.name, Vector2(4, 2))
+	_corner_label(b, str(s.cost), Vector2(4, CARD.y - 20), UiKit.GOLD)
 	return b
 
 
-func _command_button(text: String, key: String, tip: String, action: Callable) -> Button:
+func _command_button(text: String, tip: String, action: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = CARD
 	b.focus_mode = Control.FOCUS_NONE
-	b.tooltip_text = "%s  [%s]\n%s" % [text.replace("\n", " "), key, tip]
-	b.add_theme_font_size_override("font_size", 13)
+	b.tooltip_text = "%s\n%s" % [text.replace("\n", " "), tip]
+	b.add_theme_font_size_override("font_size", 15)
 	b.pressed.connect(func() -> void: Audio.play("click"))
 	b.pressed.connect(action)
-	_corner_label(b, key, Vector2(4, 2))
 	return b
 
 

@@ -4,7 +4,7 @@ extends RefCounted
 
 const PATH := "user://settings.cfg"
 
-static var edge_pan_pixels := 50.0
+static var edge_pan_pixels := 0.0  # no edge-scrolling on touch screens
 ## "kaykit" = imported animated characters, "classic" = the built-in blocky models.
 static var unit_models := "kaykit"
 static var pan_speed := 1.0

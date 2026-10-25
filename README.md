@@ -1,5 +1,19 @@
 # RTS Battle
 
+> **Mobile branch.** This copy (`mobile` branch) is the touch-screen version: Mobile renderer,
+> landscape, finger-sized HUD and touch controls. Open it with the *standard* Godot editor
+> (`Godot_v4.7.2-stable_win64.exe`, not the .NET one). On a PC the mouse acts as a finger,
+> so you can try the controls without a phone.
+>
+> **Touch controls:** tap a unit to select (double-tap: all of that type on screen) ·
+> press and hold, then drag: box-select · tap the map: move / attack · one-finger drag: pan ·
+> pinch: zoom · right-edge buttons: Army, Next country, groups 1–5 (hold to save, tap to
+> select, tap twice to jump).
+>
+> **Android:** install the Godot export templates (Editor → Manage Export Templates),
+> OpenJDK 17 and the Android SDK, set their paths in Editor Settings → Export → Android,
+> then Project → Export → Android (preset included) or one-click deploy to a phone over USB.
+
 A lightweight real-time strategy game in Godot 4: Warcraft III-style control with
 Risk-style territory. No base building or workers: capture countries by holding units
 inside their borders, earn gold from the land you hold and from kills, and train
