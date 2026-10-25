@@ -26,6 +26,9 @@ var groups := {}  # group number 1-9 -> [unit ids]
 const DOUBLE_TAP := 0.35  # seconds between taps of a group key to jump the camera there
 var _last_group := 0
 var _last_group_time := -10.0
+## Seconds of frames since the match began. Used instead of the wall clock for animation
+## and tap timing, so recordings (Movie Maker's fixed frame rate) look and behave right.
+var clock := 0.0
 var training_base_id := 0
 var base_focused := false
 var attack_move_armed := false
@@ -124,6 +127,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	clock += delta
 	if is_client:
 		_since_update += delta
 	elif paused:
@@ -163,7 +167,7 @@ func _tick() -> void:
 
 
 func _on_snapshot(chunk: PackedByteArray) -> void:
-	var now := Time.get_ticks_msec() / 1000.0
+	var now := clock
 	for id in SnapshotCodec.apply(sim, chunk):
 		var view: UnitView = unit_views.get(id)
 		var u := sim.get_unit(id)
@@ -172,7 +176,7 @@ func _on_snapshot(chunk: PackedByteArray) -> void:
 
 
 func _render(alpha: float) -> void:
-	var t := Time.get_ticks_msec() / 1000.0
+	var t := clock
 	_check_defeat()
 	Audio.listener_focus = camera.focus
 	Audio.listener_zoom = camera.distance
@@ -258,7 +262,7 @@ func recall_group(n: int) -> void:
 	var members := group_members(n)
 	if members.is_empty():
 		return
-	var now := Time.get_ticks_msec() / 1000.0
+	var now := clock
 	if _last_group == n and now - _last_group_time < DOUBLE_TAP:
 		center_on_group(n)
 	_last_group = n

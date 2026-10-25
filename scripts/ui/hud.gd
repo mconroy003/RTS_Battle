@@ -184,7 +184,7 @@ func _build_side_column(root: Control) -> void:
 	for n in range(1, GROUPS + 1):
 		var b := _side_button("", "", Callable())
 		b.set_meta("group", n)
-		b.button_down.connect(func() -> void: _group_down[n] = Time.get_ticks_msec() / 1000.0)
+		b.button_down.connect(func() -> void: _group_down[n] = game.clock)
 		b.button_up.connect(_group_released.bind(n))
 		_group_col.add_child(b)
 
@@ -203,7 +203,7 @@ func _side_button(text: String, tip: String, action: Callable) -> Button:
 
 ## Tap a group button to select it (twice to jump there); hold it to save the selection.
 func _group_released(n: int) -> void:
-	var held := Time.get_ticks_msec() / 1000.0 - float(_group_down.get(n, 0.0))
+	var held := game.clock - float(_group_down.get(n, 0.0))
 	if held >= HOLD_TO_SAVE:
 		if not game.selected.is_empty():
 			game.save_group(n)

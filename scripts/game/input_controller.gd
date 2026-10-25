@@ -40,7 +40,7 @@ func _init(p_game: Game) -> void:
 
 
 func _now() -> float:
-	return Time.get_ticks_msec() / 1000.0
+	return game.clock
 
 
 func _process(_delta: float) -> void:

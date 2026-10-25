@@ -2,6 +2,7 @@ extends Node
 ## Test harness that runs as a normal scene (so autoloads like Net exist) and survives
 ## scene changes. Usage (user args after --):
 ##   Godot --path . res://tests/harness.tscn -- screenshot <out.png> [players]
+##   Godot --path . --write-movie demo.avi --fixed-fps 30 res://tests/harness.tscn -- screenshot x 4 demo
 ##   Godot_console --headless --path . res://tests/harness.tscn -- host
 ##   Godot_console --headless --path . res://tests/harness.tscn -- client
 ## host/client: the client orders its army to move; both print where that army ended up.
@@ -22,7 +23,7 @@ func _ready() -> void:
 	Settings.edge_pan_pixels = 0.0  # the test window's mouse must not scroll the camera
 	Settings.unit_models = "classic" if _args.has("classic") else "kaykit"
 	_detach.call_deferred()
-	get_tree().create_timer(30.0).timeout.connect(func() -> void:
+	get_tree().create_timer(150.0 if _args.has("demo") else 30.0).timeout.connect(func() -> void:
 		print("[%s] TIMEOUT roster=%s" % [_mode, Net.roster])
 		get_tree().quit(1))
 	match _mode:
@@ -177,6 +178,12 @@ func _showcase(game: Game) -> void:
 
 func _screenshot_step(game: Game) -> void:
 	var mine := func() -> Array: return game.sim.units_of(game.local_player).map(func(u: SimUnit) -> int: return u.id)
+	if _args.size() > 3 and _args[3] == "demo":
+		if _frames == 30:
+			var demo := ControlsDemo.new(game)
+			add_child(demo)
+			demo.run()
+		return
 	if _args.size() > 3 and _args[3] == "touch":
 		if _frames == 30:
 			_touch_test(game)
