@@ -265,7 +265,7 @@ func _rally_point(z: SimZone, wave: Array) -> Vector2:
 		if e.naval or not e.is_deployed() or not sim.are_enemies(player, e.owner) or sim.map.country_at(e.pos) != z.id:
 			continue
 		var d := e.pos.distance_to(center)
-		if d < best_d and e.pos.distance_to(z.pos) > 8.0:
+		if d < best_d and e.pos.distance_to(z.pos) > 8.0 and sim.land_route_exists(center, e.pos):
 			best_d = d
 			best = e.pos
 	return best

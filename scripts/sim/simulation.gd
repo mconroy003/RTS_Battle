@@ -755,7 +755,9 @@ func _chase(u: SimUnit, to: Vector2, dt: float) -> void:
 
 ## Advance along u.path. Returns true once the end is reached (or progress stalls near it).
 func _follow_path(u: SimUnit, dt: float) -> bool:
-	while u.path_i < u.path.size() - 1 and u.pos.distance_to(u.path[u.path_i]) < 0.8:
+	# Move on to the next waypoint when close, but not before the way there is clear
+	# (cutting a coastal corner early would walk us into the sea and stall).
+	while u.path_i < u.path.size() - 1 and u.pos.distance_to(u.path[u.path_i]) < 0.8 			and (u.pos.distance_to(u.path[u.path_i]) < 0.2 or _clear_line(u.pos, u.path[u.path_i + 1], u.naval)):
 		u.path_i += 1
 	if u.path_i >= u.path.size():
 		return true
@@ -770,7 +772,10 @@ func _follow_path(u: SimUnit, dt: float) -> bool:
 	u.progress_timer += dt
 	if u.progress_timer >= BLOCKED_CHECK:
 		var left: float = _route_left(u)
-		var stalled: bool = left > u.progress_left - 0.75
+		# The first check after a (re)plan only records where we are: a fresh route always
+		# looks like progress, which used to reset the retry count and loop forever.
+		var first := is_inf(u.progress_left)
+		var stalled: bool = not first and left > u.progress_left - 0.75
 		u.progress_timer = 0.0
 		u.progress_left = left
 		if stalled:
@@ -778,7 +783,7 @@ func _follow_path(u: SimUnit, dt: float) -> bool:
 			if u.repaths > MAX_REPATHS or d < 6.0:
 				return true
 			_path_to(u, goal)
-		else:
+		elif not first:
 			u.repaths = 0
 	_step_toward(u, u.path[u.path_i], dt)
 	return false
