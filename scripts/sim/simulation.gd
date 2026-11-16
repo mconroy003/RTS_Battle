@@ -17,6 +17,8 @@ signal bounty_earned(player: int, amount: int, at: Vector2)
 signal player_eliminated(player: int)
 signal game_over(winning_alliance: int)
 signal turn_started(turn: int)
+signal plundered(player: int, amount: int, zone: SimZone)
+signal tribute_sent(from: int, to: int, amount: int)
 signal research_done(player: int, kind: String, level: int)
 
 const TICK := 1.0 / 30.0
@@ -27,6 +29,10 @@ const CAPTURE_TIME := 8.0
 const AGGRO_RANGE := 9.0
 const LEASH_RANGE := 15.0
 const POP_CAP := 50
+## Supply: your army limit grows with the countries you hold (like food from cities in
+## WC3 Risk), up to POP_CAP. Units you already have are never taken away.
+const SUPPLY_BASE := 20
+const SUPPLY_PER_COUNTRY := 4
 const QUEUE_MAX := 5
 const START_GOLD := 200.0
 const BASE_INCOME := 2.0
@@ -81,7 +87,12 @@ const RESEARCH_MAX := 3
 const WEAPONS_PER_LEVEL := 0.10
 const ARMOR_PER_LEVEL := 0.10
 ## Lobby options and their defaults. victory: share of all countries an alliance must hold.
-const DEFAULT_OPTIONS := {"turn_time": 45.0, "victory": 1.0, "towers": true, "start_gold": 200.0}
+## fog: players only see enemies near their own units and countries (a view-side rule;
+## the simulation itself always knows everything).
+const DEFAULT_OPTIONS := {"turn_time": 45.0, "victory": 0.75, "towers": true, "start_gold": 200.0, "fog": false}
+## Gold for taking a country from another player (not from neutrals), per tier; capitals double.
+const PLUNDER_PER_TIER := 30
+const TRIBUTE_STEP := 100
 const START_ARMY := ["heavy", "heavy", "infantry", "infantry", "infantry", "infantry", "hero", "ranged", "ranged", "ranged"]
 
 var map: MapDef
@@ -346,11 +357,21 @@ func _has_units(player: int) -> bool:
 	return false
 
 
+## Supply used: units plus those in training. Transports (sloops) are free.
 func army_size(player: int) -> int:
-	var n := units_of(player).size()
+	var n := 0
+	for u in units:
+		if u.owner == player:
+			n += u.stats.get("supply", 1)
 	for z in zones_of(player):
-		n += z.queue.size()
+		for item in z.queue:
+			n += UnitTypes.get_stats(item.type).get("supply", 1)
 	return n
+
+
+## Most units (trained or training) this player may have right now.
+func supply_cap(player: int) -> int:
+	return mini(POP_CAP, SUPPLY_BASE + SUPPLY_PER_COUNTRY * zones_of(player).size())
 
 
 func has_unit_type(player: int, type: String) -> bool:
@@ -370,7 +391,9 @@ func can_train(player: int, type: String, zone: SimZone) -> bool:
 	var s := UnitTypes.get_stats(type)
 	if s.naval and not zone.has_port:
 		return false
-	if gold.get(player, 0.0) < s.cost or zone.queue.size() >= QUEUE_MAX or army_size(player) >= POP_CAP:
+	if gold.get(player, 0.0) < s.cost or zone.queue.size() >= QUEUE_MAX:
+		return false
+	if s.get("supply", 1) > 0 and army_size(player) >= supply_cap(player):
 		return false
 	if s.unique and has_unit_type(player, type):
 		return false
@@ -431,6 +454,7 @@ func land_route_exists(a: Vector2, b: Vector2) -> bool:
 ##   {"type": "train", "player", "unit_type", "zone": id}
 ##   {"type": "rally", "player", "zone": id, "to": Vector2}
 ##   {"type": "research", "player", "research": "weapons"/"armor"/"forts"}
+##   {"type": "tribute", "player", "to": ally slot, "amount": gold}
 func apply_command(cmd: Dictionary) -> void:
 	var player: int = cmd.get("player", NEUTRAL)
 	if not players.has(player) or _mirror:
@@ -484,6 +508,13 @@ func apply_command(cmd: Dictionary) -> void:
 			if can_train(player, type, z):
 				gold[player] -= UnitTypes.get_stats(type).cost
 				z.queue.append({"type": type, "t": 0.0})
+		"tribute":
+			var ally := int(cmd.get("to", NEUTRAL))
+			var amount := mini(int(cmd.get("amount", 0)), int(gold.get(player, 0.0)))
+			if amount > 0 and ally != player and players.has(ally) and not are_enemies(player, ally) and not eliminated.has(ally):
+				gold[player] -= amount
+				gold[ally] += amount
+				tribute_sent.emit(player, ally, amount)
 		"research":
 			var kind := str(cmd.get("research", ""))
 			if can_research(player, kind):
@@ -563,7 +594,7 @@ func _new_turn() -> void:
 				seat = z
 		var count := 2 if region.zones.size() >= 5 else 1
 		for i in count:
-			if army_size(owner) < POP_CAP:
+			if army_size(owner) < supply_cap(owner):
 				_spawn_at(seat, region.support)
 	turn_started.emit(turn)
 
@@ -650,6 +681,11 @@ func _update_unit(u: SimUnit, dt: float) -> void:
 			else:
 				_go_idle(u)  # couldn't reach the landing spot; keep the troops aboard
 		return
+	# A healer that has reached the end of an attack-move stops there, instead of
+	# tending the wounded around it forever without ever finishing the order.
+	if s.get("heal", 0.0) > 0.0 and kind == "amove" and u.pos.distance_to(u.order.to) < 6.0:
+		_go_idle(u)
+		kind = "idle"
 	if s.get("heal", 0.0) > 0.0 and kind != "move" and _update_healer(u, dt):
 		return
 	if kind == "attack":
@@ -1088,9 +1124,24 @@ func _update_zones(dt: float) -> void:
 		var per_player: Dictionary = tallies[1]
 		var capture_time := capture_time_of(z)
 		var owner_al := alliance_of(z.owner) if z.owner != NEUTRAL else NEUTRAL
+		# One side present captures; a side outnumbering everyone else 3:1 also captures,
+		# at half speed (so a lone straggler in a corner can't hold a country forever).
+		var al := NEUTRAL
+		var pace := 1.0
 		if counts.size() == 1:
-			var al: int = counts.keys()[0]
-			if al != NEUTRAL and al != owner_al:
+			al = counts.keys()[0]
+		elif counts.size() > 1:
+			var top: int = counts.keys()[0]
+			var total := 0
+			for k in counts:
+				total += counts[k]
+				if counts[k] > counts[top]:
+					top = k
+			if counts[top] >= 3 * (total - counts[top]):
+				al = top
+				pace = 0.5
+		if al != NEUTRAL:
+			if al != owner_al:
 				if z.capture_alliance != NEUTRAL and z.capture_alliance != al:
 					# Another side had progress here: drain it first.
 					z.progress -= dt / capture_time * 1.5
@@ -1104,7 +1155,7 @@ func _update_zones(dt: float) -> void:
 					z.capture_alliance = al
 					z.capturer = lead
 					var n: int = counts[al]
-					z.progress += dt / capture_time_of(z, lead) * minf(2.0, 1.0 + 0.15 * (n - 1))
+					z.progress += dt / capture_time_of(z, lead) * minf(2.0, 1.0 + 0.15 * (n - 1)) * pace
 					if z.progress >= 1.0:
 						_capture(z, lead)
 				continue
@@ -1150,6 +1201,10 @@ func _capture(z: SimZone, player: int) -> void:
 		for item in z.queue:
 			refund += UnitTypes.get_stats(item.type).cost
 		gold[z.owner] += refund
+		# Sacking an enemy's country pays; a capital pays double.
+		var loot := PLUNDER_PER_TIER * z.tier * (2 if z.home_of == z.owner else 1)
+		gold[player] += loot
+		plundered.emit(player, loot, z)
 	z.queue.clear()
 	z.owner = player
 	z.progress = 0.0

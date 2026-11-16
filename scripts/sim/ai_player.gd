@@ -7,6 +7,15 @@ extends RefCounted
 ## gold to spare, and ferries troops by sloop to countries it can't walk to, like islands.
 ## It only issues the same commands a human player can.
 
+## How often it thinks (s), share of its gold it will spend, whether it researches, how
+## long it gathers between attack waves, its army size limit, and how much bigger than the
+## defenders a wave must be before it attacks. No level gets free resources; hard computers
+## also favour archers, the best damage for the gold.
+const LEVELS := {
+	"easy": {"think": 2.5, "spend": 0.6, "research": false, "wave_wait": 30.0, "army": 30, "caution": 1.3},
+	"normal": {"think": 1.0, "spend": 1.0, "research": true, "wave_wait": 16.0, "army": Simulation.POP_CAP, "caution": 1.3},
+	"hard": {"think": 0.6, "spend": 1.0, "research": true, "wave_wait": 16.0, "army": Simulation.POP_CAP, "caution": 1.6},
+}
 const EXPEDITION_MIN_COUNTRIES := 3  # don't start sailing until we have a foothold
 const EXPEDITION_WAIT := 25.0  # seconds to wait for a full boat before sailing anyway
 
@@ -17,11 +26,18 @@ var _wave_timer := 20.0
 var _rng := RandomNumberGenerator.new()
 var _reachable := {}  # "zone:country we start from" -> bool, cached land reachability
 var _boat_waiting := 0.0
+## Seconds since our last attack wave. Maxed out and idle this long: go all in.
+var _since_wave := 0.0
+const ALL_IN_AFTER := 45.0
+var level := "normal"
+var _cfg: Dictionary = LEVELS.normal
 
 
-func _init(p_sim: Simulation, p_player: int) -> void:
+func _init(p_sim: Simulation, p_player: int, p_level := "normal") -> void:
 	sim = p_sim
 	player = p_player
+	level = p_level if LEVELS.has(p_level) else "normal"
+	_cfg = LEVELS[level]
 	_rng.seed = 7 + p_player
 	# Stagger players so they don't all think (and plan routes) on the same tick.
 	_think_timer = 2.0 + 0.13 * p_player
@@ -32,30 +48,34 @@ func think(dt: float) -> Array[Dictionary]:
 	_think_timer -= dt
 	if _think_timer > 0.0:
 		return cmds
-	_think_timer = 1.0
+	var period: float = _cfg.think
+	_think_timer = period
 	var mine := sim.units_of(player)
 	_research(cmds)
 	_train(cmds)
 	_defend(mine, cmds)
 	_naval(mine, cmds)
 
-	_wave_timer -= 1.0
+	_wave_timer -= period
+	_since_wave += period
 	if _wave_timer <= 0.0:
 		_wave_timer = 4.0
-		var wave := _wave_units(mine)
-		var target := _pick_target(wave)
+		var all_in := _since_wave > ALL_IN_AFTER and sim.army_size(player) >= sim.supply_cap(player) - 3
+		var wave := _wave_units(mine, all_in)
+		var target := _pick_target(wave, all_in)
 		if target != null:
 			# Only send units that can actually walk there (not ones stranded on an island).
 			var marchers := wave.filter(func(u: SimUnit) -> bool: return _can_walk_to(target, u.pos))
 			if marchers.size() >= 5:
-				cmds.append({"type": "amove", "player": player, "units": marchers.map(func(u: SimUnit) -> int: return u.id), "to": target.pos})
-				_wave_timer = 16.0
+				cmds.append({"type": "amove", "player": player, "units": marchers.map(func(u: SimUnit) -> int: return u.id), "to": _rally_point(target, marchers)})
+				_wave_timer = _cfg.wave_wait
+				_since_wave = 0.0
 	return cmds
 
 
 ## Spare gold goes into research: weapons and armor in turn, then fortifications.
 func _research(cmds: Array[Dictionary]) -> void:
-	if sim.researching.has(player) or sim.time < 60.0:
+	if not _cfg.research or sim.researching.has(player) or sim.time < 60.0:
 		return
 	var best := ""
 	for kind in Simulation.RESEARCH_ORDER:
@@ -77,7 +97,7 @@ func _train(cmds: Array[Dictionary]) -> void:
 	var owned := sim.zones_of(player)
 	var center := sim.map_size / 2.0
 	owned.sort_custom(func(a: SimZone, b: SimZone) -> bool: return a.pos.distance_to(center) < b.pos.distance_to(center))
-	var budget: float = sim.gold[player]
+	var budget: float = sim.gold[player] * _cfg.spend
 	var want_hero := not sim.has_unit_type(player, "hero")
 	var hero_cost: int = UnitTypes.get_stats("hero").cost
 	for z in owned:
@@ -91,8 +111,14 @@ func _train(cmds: Array[Dictionary]) -> void:
 			return  # saving up for the hero
 		else:
 			var r := _rng.randf()
-			type = "infantry" if r < 0.36 else ("ranged" if r < 0.64 else ("heavy" if r < 0.86 else "healer"))
+			if level == "hard":
+				# Archers give the most damage per gold; keep a melee screen in front of them.
+				type = "infantry" if r < 0.34 else ("ranged" if r < 0.74 else ("heavy" if r < 0.9 else "healer"))
+			else:
+				type = "infantry" if r < 0.36 else ("ranged" if r < 0.64 else ("heavy" if r < 0.86 else "healer"))
 		var cost: int = UnitTypes.get_stats(type).cost
+		if sim.army_size(player) >= _cfg.army:
+			return
 		if budget >= cost and sim.can_train(player, type, z):
 			budget -= cost
 			cmds.append({"type": "train", "player": player, "unit_type": type, "zone": z.id})
@@ -109,39 +135,62 @@ func _defend(mine: Array[SimUnit], cmds: Array[Dictionary]) -> void:
 				cmds.append({"type": "amove", "player": player, "units": defenders, "to": z.pos})
 
 
-## Sloop expeditions to countries we can't walk to: build a sloop, fill it, land the troops.
+## Sea invasions of countries we can't walk to (islands, other continents): build enough
+## boats to carry a force that can beat the defenders, fill them, then land everyone at once.
 func _naval(mine: Array[SimUnit], cmds: Array[Dictionary]) -> void:
 	if sim.zones_of(player).size() < EXPEDITION_MIN_COUNTRIES:
 		return
 	var target := _sea_target()
 	if target == null:
 		return
-	var boats := mine.filter(func(u: SimUnit) -> bool: return u.type == "sloop")
-	if boats.is_empty():
+	var fleet := mine.filter(func(u: SimUnit) -> bool: return u.naval and u.stats.capacity > 0 and u.order.kind != "unload")
+	var need := _invasion_size(target)
+	var capacity := 0
+	var aboard := 0
+	for b: SimUnit in fleet:
+		capacity += b.stats.capacity
+		aboard += b.cargo.size()
+	# Not enough room: build another boat (a galleon if we can afford one comfortably).
+	if capacity < need:
 		var port := _nearest_port(target.pos)
-		var queued := sim.zones_of(player).any(func(z: SimZone) -> bool: return z.queue.any(func(q: Dictionary) -> bool: return q.type == "sloop"))
-		if port != null and not queued and sim.can_train(player, "sloop", port):
-			cmds.append({"type": "train", "player": player, "unit_type": "sloop", "zone": port.id})
-		return
-	var boat: SimUnit = boats[0]
-	if boat.order.kind == "unload":
-		return
-	var capacity: int = boat.stats.capacity
-	_boat_waiting = _boat_waiting + 1.0 if not boat.cargo.is_empty() else 0.0
-	if boat.cargo.size() >= capacity or (boat.cargo.size() >= 3 and _boat_waiting > EXPEDITION_WAIT):
-		cmds.append({"type": "unload", "player": player, "units": [boat.id], "to": target.pos})
+		var queued := sim.zones_of(player).any(func(z: SimZone) -> bool: return z.queue.any(func(q: Dictionary) -> bool: return UnitTypes.get_stats(q.type).naval))
+		if port != null and not queued:
+			var type := "galleon" if sim.gold[player] >= 400.0 and need - capacity > 5 and sim.army_size(player) < sim.supply_cap(player) else "sloop"
+			if sim.can_train(player, type, port):
+				cmds.append({"type": "train", "player": player, "unit_type": type, "zone": port.id})
+	_boat_waiting = _boat_waiting + _cfg.think if aboard > 0 else 0.0
+	var ready := aboard >= need or (aboard >= ceili(need * 0.7) and _boat_waiting > EXPEDITION_WAIT * 2.0)
+	if ready:
+		var loaded := fleet.filter(func(b: SimUnit) -> bool: return not b.cargo.is_empty())
+		cmds.append({"type": "unload", "player": player, "units": loaded.map(func(b: SimUnit) -> int: return b.id), "to": target.pos})
 		_boat_waiting = 0.0
 		return
-	var boarding := mine.filter(func(u: SimUnit) -> bool: return u.order.kind == "board").size()
-	var need := capacity - boat.cargo.size() - boarding
-	if need <= 0:
-		return
-	var dock := sim.nearest_navigable(boat.pos, false)
-	var idle := mine.filter(func(u: SimUnit) -> bool: return _is_idle(u) and u.type != "hero" and u.pos.distance_to(boat.pos) < 70.0 and sim.land_route_exists(u.pos, dock))
-	idle.sort_custom(func(a: SimUnit, b: SimUnit) -> bool: return a.pos.distance_to(boat.pos) < b.pos.distance_to(boat.pos))
-	var riders := idle.slice(0, need).map(func(u: SimUnit) -> int: return u.id)
-	if not riders.is_empty():
-		cmds.append({"type": "board", "player": player, "units": riders, "boat": boat.id})
+	# Fill the boats with idle troops (not the hero).
+	for b: SimUnit in fleet:
+		var boarding := mine.filter(func(u: SimUnit) -> bool: return u.order.kind == "board" and u.order.boat == b.id).size()
+		var room: int = b.stats.capacity - b.cargo.size() - boarding
+		if room <= 0:
+			continue
+		var dock := sim.nearest_navigable(b.pos, false)
+		var idle := mine.filter(func(u: SimUnit) -> bool: return _is_idle(u) and u.type != "hero" and u.pos.distance_to(b.pos) < 70.0 and sim.land_route_exists(u.pos, dock))
+		idle.sort_custom(func(x: SimUnit, y: SimUnit) -> bool: return x.pos.distance_to(b.pos) < y.pos.distance_to(b.pos))
+		var riders := idle.slice(0, room).map(func(u: SimUnit) -> int: return u.id)
+		if not riders.is_empty():
+			cmds.append({"type": "board", "player": player, "units": riders, "boat": b.id})
+			mine = mine.filter(func(u: SimUnit) -> bool: return not riders.has(u.id))
+
+
+## Troops needed to take `z` from the sea: enough to outnumber its defenders and tower.
+func _invasion_size(z: SimZone) -> int:
+	var defenders := 0
+	var presence: Dictionary = sim.presence_in(z)
+	var ours := sim.alliance_of(player)
+	for al in presence:
+		if al != ours:
+			defenders += presence[al]
+	if z.owner != Simulation.NEUTRAL and sim.options.towers:
+		defenders += 3
+	return clampi(ceili(defenders * 1.4) + 3, 5, 40)
 
 
 ## Closest country our alliance doesn't hold that can only be reached by sea.
@@ -173,14 +222,25 @@ func _is_idle(u: SimUnit) -> bool:
 	return u.order.kind == "idle" and u.target_id == 0 and not u.naval and u.is_deployed()
 
 
-## Idle land units, minus two guards left at each owned country.
-func _wave_units(mine: Array[SimUnit]) -> Array[SimUnit]:
+## Idle land units, minus two guards left at each owned country on the front line
+## (countries with no unfriendly neighbours don't need guards).
+func _wave_units(mine: Array[SimUnit], all_in := false) -> Array[SimUnit]:
 	var idle: Array[SimUnit] = []
 	for u in mine:
 		if _is_idle(u):
 			idle.append(u)
+	if all_in:
+		return idle
 	var guards := {}
+	var ours := sim.alliance_of(player)
 	for z in sim.zones_of(player):
+		var exposed := false
+		for n in sim.map.neighbors[z.id]:
+			var o := sim.zones[n].owner
+			if o == Simulation.NEUTRAL or sim.alliance_of(o) != ours:
+				exposed = true
+		if not exposed and not z.has_port:
+			continue
 		var near := idle.filter(func(u: SimUnit) -> bool: return not guards.has(u.id))
 		near.sort_custom(func(a: SimUnit, b: SimUnit) -> bool: return a.pos.distance_to(z.pos) < b.pos.distance_to(z.pos))
 		for u: SimUnit in near.slice(0, 2):
@@ -192,8 +252,27 @@ func _wave_units(mine: Array[SimUnit]) -> Array[SimUnit]:
 	return wave
 
 
+## Where to send a wave: the capital, or, if enemies are hiding elsewhere inside the
+## country, the one closest to the wave (so stragglers can't stall the capture).
+func _rally_point(z: SimZone, wave: Array) -> Vector2:
+	var center := Vector2.ZERO
+	for u: SimUnit in wave:
+		center += u.pos
+	center /= maxi(1, wave.size())
+	var best := z.pos
+	var best_d := INF
+	for e in sim.units:
+		if e.naval or not e.is_deployed() or not sim.are_enemies(player, e.owner) or sim.map.country_at(e.pos) != z.id:
+			continue
+		var d := e.pos.distance_to(center)
+		if d < best_d and e.pos.distance_to(z.pos) > 8.0:
+			best_d = d
+			best = e.pos
+	return best
+
+
 ## Best country to attack with this wave, or null if nothing is worth it yet.
-func _pick_target(wave: Array[SimUnit]) -> SimZone:
+func _pick_target(wave: Array[SimUnit], all_in := false) -> SimZone:
 	if wave.size() < 5:
 		return null
 	var center := Vector2.ZERO
@@ -217,7 +296,7 @@ func _pick_target(wave: Array[SimUnit]) -> SimZone:
 		var capital := z.home_of != Simulation.NEUTRAL and z.owner == z.home_of
 		if capital:
 			defenders += 4  # slow to capture, strong tower: only with a real army
-		if defenders * 1.3 + 2 > wave.size():
+		if (defenders * _cfg.caution + 2 > wave.size()) and not (all_in and defenders * 0.8 < wave.size()):
 			continue  # too strong for us right now
 		var score := z.value * 10.0 - center.distance_to(z.pos) * 0.15 - defenders * 2.0
 		if z.region >= 0:

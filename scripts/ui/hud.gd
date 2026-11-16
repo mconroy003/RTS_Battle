@@ -30,6 +30,8 @@ var _research_bar: ProgressBar
 var _research_label: Label
 var _scores: PanelContainer
 var _score_rows: VBoxContainer
+var _scores_key := ""
+var _graph: HistoryGraph
 var _help: PanelContainer
 var _toasts: VBoxContainer
 var _warning: Label
@@ -191,6 +193,8 @@ func _build_help(root: Control) -> void:
 		"Hold a whole region: bonus gold + a free unit every turn\n" +
 		"Research (country panel): Weapons, Armor, Fortifications\n" +
 		"Heroes train at capitals; countries' towers shoot invaders\n" +
+		"Army limit grows with your countries; sloops are free\n" +
+		"Scores (F2): send gold to allies\n" +
 		"Tab: next country   Ctrl+A: all units\n" +
 		"Ctrl+1-9: save control group   Shift+1-9: add to it\n" +
 		"1-9: select group   tap twice: jump camera to it\n" +
@@ -260,11 +264,13 @@ func _build_end_screen(root: Control) -> void:
 	_end_time = UiKit.label("", 15, UiKit.MUTED)
 	_end_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(_end_time)
+	_graph = HistoryGraph.new(game)
 	_end_table = GridContainer.new()
 	_end_table.columns = 6
 	_end_table.add_theme_constant_override("h_separation", 22)
 	_end_table.add_theme_constant_override("v_separation", 6)
 	col.add_child(_end_table)
+	col.add_child(_graph)
 	var buttons := UiKit.hbox(10)
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	col.add_child(buttons)
@@ -294,7 +300,8 @@ func refresh() -> void:
 	var me := game.local_player
 	_gold.text = "%d gold" % int(sim.gold.get(me, 0.0))
 	_income.text = "+%.1f / s" % sim.income(me)
-	_army.text = "Army %d / %d" % [sim.army_size(me), Simulation.POP_CAP]
+	_army.text = "Army %d / %d" % [sim.army_size(me), sim.supply_cap(me)]
+	_army.tooltip_text = "Army limit: %d + %d per country you hold, up to %d." % [Simulation.SUPPLY_BASE, Simulation.SUPPLY_PER_COUNTRY, Simulation.POP_CAP]
 	_countries.text = "Countries %d / %d" % [sim.zones_of(me).size(), sim.victory_target()]
 	_countries.tooltip_text = "Your team wins by holding %d of the %d countries." % [sim.victory_target(), sim.zones.size()]
 	_turn.text = "Turn %d · %d s" % [int(sim.time / sim.turn_time()) + 1, ceili(sim.turn_left())]
@@ -633,15 +640,8 @@ func _corner_label(b: Control, text: String, at: Vector2, color := Color.WHITE) 
 
 func _refresh_scores() -> void:
 	var sim := game.sim
-	for c in _score_rows.get_children():
-		c.queue_free()
+	var rows := []
 	for slot in sim.players:
-		var row := UiKit.hbox(8)
-		var swatch := ColorRect.new()
-		swatch.color = Palette.player_color(slot)
-		swatch.custom_minimum_size = Vector2(12, 12)
-		swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		row.add_child(swatch)
 		var count := sim.zones_of(slot).size()
 		var out := sim.eliminated.has(slot) or (count == 0 and sim.units_of(slot).is_empty())
 		var relation := "you" if slot == game.local_player else ("ally" if not sim.are_enemies(slot, game.local_player) else "")
@@ -657,7 +657,29 @@ func _refresh_scores() -> void:
 			var lv: Dictionary = sim.research.get(slot, {})
 			if lv.values().any(func(v: int) -> bool: return v > 0):
 				text += " · W%d A%d F%d" % [lv.get("weapons", 0), lv.get("armor", 0), lv.get("forts", 0)]
-		row.add_child(UiKit.label(text, 13, UiKit.MUTED if out else UiKit.TEXT))
+		rows.append([slot, text, out])
+	# Only rebuild when something changed, so the Send gold buttons stay clickable.
+	var key := str(rows)
+	if key == _scores_key:
+		return
+	_scores_key = key
+	for c in _score_rows.get_children():
+		c.queue_free()
+	for entry in rows:
+		var slot: int = entry[0]
+		var out: bool = entry[2]
+		var row := UiKit.hbox(8)
+		var swatch := ColorRect.new()
+		swatch.color = Palette.player_color(slot)
+		swatch.custom_minimum_size = Vector2(12, 12)
+		swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(swatch)
+		row.add_child(UiKit.label(entry[1], 13, UiKit.MUTED if out else UiKit.TEXT))
+		if slot != game.local_player and not out and not sim.are_enemies(slot, game.local_player) and not game.spectating:
+			var give := UiKit.button("Send %d gold" % Simulation.TRIBUTE_STEP, game.send_tribute.bind(slot))
+			give.custom_minimum_size = Vector2(0, 26)
+			give.add_theme_font_size_override("font_size", 12)
+			row.add_child(give)
 		_score_rows.add_child(row)
 
 
@@ -701,6 +723,7 @@ func show_end(won: bool, can_replay: bool) -> void:
 	_watch_btn.visible = false
 	_spectating.visible = false
 	_fill_stats()
+	_graph.queue_redraw()
 	_again_btn.visible = can_replay
 	_end_screen.visible = true
 
@@ -717,6 +740,7 @@ func show_defeated(allies_fighting: bool) -> void:
 	_watch_btn.visible = true
 	_again_btn.visible = false
 	_fill_stats()
+	_graph.queue_redraw()
 	_end_screen.visible = true
 
 
@@ -730,7 +754,7 @@ func _fill_stats() -> void:
 	_end_time.text = "Game length %d:%02d" % [minutes, int(game.sim.time) % 60]
 	for c in _end_table.get_children():
 		c.queue_free()
-	for h in ["Player", "Countries", "Trained", "Kills", "Lost", "Kill gold"]:
+	for h in ["Player", "Countries", "Trained", "Kills", "Lost", "Gold won"]:
 		_end_table.add_child(UiKit.label(h, 13, UiKit.MUTED))
 	for slot in game.sim.players:
 		var st: Dictionary = game.stats.get(slot, {})

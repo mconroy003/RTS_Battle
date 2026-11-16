@@ -292,7 +292,15 @@ func _broadcast_roster() -> void:
 
 
 func _add(slot: int, player_name: String, alliance_id: int, ai: bool, peer := 1) -> void:
-	roster[slot] = {"slot": slot, "name": player_name, "alliance": alliance_id, "peer": 0 if ai else peer, "ai": ai}
+	roster[slot] = {"slot": slot, "name": player_name, "alliance": alliance_id, "peer": 0 if ai else peer, "ai": ai, "level": "normal"}
+
+
+## Host/offline: how well a computer player plays ("easy", "normal", "hard").
+func set_ai_level(slot: int, level: String) -> void:
+	if mode == Mode.CLIENT or not roster.has(slot) or not roster[slot].ai or not AiPlayer.LEVELS.has(level):
+		return
+	roster[slot].level = level
+	_broadcast_roster()
 
 
 func _free_slot() -> int:

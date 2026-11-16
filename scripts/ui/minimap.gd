@@ -109,7 +109,7 @@ func _draw() -> void:
 	for z in sim.zones:
 		draw_circle(z.pos * _scale, 2.5, Color(1, 1, 1, 0.9))
 	for u in sim.units:
-		if not u.is_deployed():
+		if not u.is_deployed() or not game.can_see(u):
 			continue
 		var s := 3.5 if u.naval else 2.5
 		var p := u.pos * _scale - Vector2(s, s) / 2.0

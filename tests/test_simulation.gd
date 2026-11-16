@@ -38,6 +38,8 @@ func _init() -> void:
 	_test_towers()
 	_test_research()
 	_test_capitals_and_victory()
+	_test_plunder_and_tribute()
+	_test_ai_levels()
 	_test_full_match_runs(2)
 	_test_full_match_runs(4)
 	print("\n%s (%d failure%s)" % ["PASS" if _failures == 0 else "FAIL", _failures, "" if _failures == 1 else "s"])
@@ -542,6 +544,44 @@ func _test_capitals_and_victory() -> void:
 	dom.zones[dom.map.starts[1]].owner = 1
 	dom._check_victory()
 	_check(dom.winner == 0, "holding that many wins")
+
+
+func _test_plunder_and_tribute() -> void:
+	print("plunder and tribute")
+	var sim := _duel()
+	var west := sim.zones[WESTMARCH]
+	west.owner = 1
+	var g: float = sim.gold[0]
+	sim._capture(west, 0)
+	_check(is_equal_approx(sim.gold[0] - g, Simulation.PLUNDER_PER_TIER * west.tier), "taking an enemy country pays plunder")
+	g = sim.gold[0]
+	sim._capture(sim.zones[FROSTMARK], 0)
+	_check(sim.gold[0] == g, "neutral countries have nothing to plunder")
+	var team := Simulation.new()
+	team.setup(MapDef.for_players(3), [{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 0}, {"slot": 2, "alliance": 1}])
+	team.gold[0] = 300.0
+	team.apply_command({"type": "tribute", "player": 0, "to": 1, "amount": 100})
+	_check(team.gold[0] == 200.0 and team.gold[1] == Simulation.DEFAULT_OPTIONS.start_gold + 100.0, "allies can send each other gold")
+	team.apply_command({"type": "tribute", "player": 0, "to": 2, "amount": 100})
+	_check(team.gold[0] == 200.0, "but not to enemies")
+	team.apply_command({"type": "tribute", "player": 0, "to": 1, "amount": 5000})
+	_check(team.gold[0] == 0.0, "and never more than they have")
+
+
+func _test_ai_levels() -> void:
+	print("computer difficulty")
+	var sim := _duel()
+	var easy := AiPlayer.new(sim, 0, "easy")
+	var hard := AiPlayer.new(sim, 1, "hard")
+	var easy_peak := 0
+	for i in int(240.0 / Simulation.TICK):
+		for c in easy.think(Simulation.TICK) + hard.think(Simulation.TICK):
+			sim.apply_command(c)
+		sim.step(Simulation.TICK)
+		easy_peak = maxi(easy_peak, sim.army_size(0))
+	var researched := func(p: int) -> int: return sim.research[p].values().reduce(func(a: int, v: int) -> int: return a + v, 0)
+	_check(easy_peak <= AiPlayer.LEVELS.easy.army + 4, "easy computers keep a small army (peak %d, free region units included)" % easy_peak)
+	_check(researched.call(0) == 0 and (researched.call(1) > 0 or sim.researching.has(1)), "easy computers never research; hard ones do")
 
 
 func _test_full_match_runs(n: int) -> void:

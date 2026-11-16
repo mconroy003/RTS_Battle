@@ -35,11 +35,12 @@ const DATA := {
 		"cooldown": 0.9, "speed": 7.0, "radius": 1.1, "strong_vs": "", "unique": true,
 		"naval": false, "capacity": 0,
 	},
-	# Boats are built at ports. Sloops only carry troops; galleons also sink other boats.
+	# Boats are built at ports. Sloops only carry troops (and use no supply); galleons also
+	# sink other boats.
 	"sloop": {
 		"name": "Sloop", "cost": 80, "time": 5.0, "hp": 160.0, "dmg": 0.0, "range": 0.0,
 		"cooldown": 1.0, "speed": 11.0, "radius": 1.5, "strong_vs": "", "unique": false,
-		"naval": true, "capacity": 5,
+		"naval": true, "capacity": 5, "supply": 0,
 	},
 	"galleon": {
 		"name": "Galleon", "cost": 220, "time": 11.0, "hp": 650.0, "dmg": 48.0, "range": 11.0,

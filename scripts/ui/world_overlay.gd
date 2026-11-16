@@ -58,7 +58,7 @@ func _draw() -> void:
 		if not selected and u.hp >= hp_max:
 			continue
 		var view: UnitView = game.unit_views.get(u.id)
-		if view == null or not u.is_deployed() or cam.is_position_behind(view.head_position()):
+		if view == null or not u.is_deployed() or not view.visible or cam.is_position_behind(view.head_position()):
 			continue
 		var s := cam.unproject_position(view.head_position())
 		var edge := cam.unproject_position(view.head_position() + Vector3(u.radius, 0, 0))

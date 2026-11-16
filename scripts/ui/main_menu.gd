@@ -3,9 +3,10 @@ extends Control
 ## so you can add computer players and set teams before starting.
 
 const TEAM_NAMES := ["Team 1", "Team 2", "Team 3", "Team 4", "Team 5", "Team 6", "Team 7", "Team 8"]
+const AI_LEVELS := ["easy", "normal", "hard"]
 ## Lobby game rules: [option key, label, [[choice label, value], ...], tooltip]
 const GAME_OPTIONS := [
-	["victory", "Victory", [["Conquer every country", 1.0], ["Hold 75% of countries", 0.75], ["Hold 60% of countries", 0.6]],
+	["victory", "Victory", [["Hold 75% of countries", 0.75], ["Hold 60% of countries", 0.6], ["Conquer every country", 1.0]],
 		"How much of the map a team must hold to win."],
 	["turn_time", "Turn length", [["45 seconds", 45.0], ["30 seconds", 30.0], ["60 seconds", 60.0]],
 		"Each turn, every complete region sends its owner a free unit."],
@@ -13,6 +14,8 @@ const GAME_OPTIONS := [
 		"Owned countries shoot at enemies near their capital."],
 	["start_gold", "Starting gold", [["Normal (200)", 200.0], ["Rich (500)", 500.0]],
 		"Gold each player starts with."],
+	["fog", "Fog of war", [["Off", false], ["On", true]],
+		"Only see enemies near your own units and countries."],
 ]
 
 var _name_edit: LineEdit
@@ -241,6 +244,16 @@ func _refresh_lobby() -> void:
 		team.disabled = not (host or slot == Net.my_slot)
 		team.item_selected.connect(func(i: int) -> void: Net.set_alliance(slot, i))
 		row.add_child(team)
+		if p.ai:
+			var level := OptionButton.new()
+			level.focus_mode = Control.FOCUS_NONE
+			for l in AI_LEVELS:
+				level.add_item(l.capitalize())
+			level.select(AI_LEVELS.find(p.get("level", "normal")))
+			level.disabled = not host
+			level.tooltip_text = "How well this computer plays. Hard computers counter your army; none of them cheat."
+			level.item_selected.connect(func(i: int) -> void: Net.set_ai_level(slot, AI_LEVELS[i]))
+			row.add_child(level)
 		var remove := UiKit.button("Remove", func() -> void: Net.remove_player(slot))
 		remove.visible = host and slot != Net.my_slot
 		row.add_child(remove)

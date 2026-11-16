@@ -116,7 +116,7 @@ func _box_select(additive: bool) -> void:
 	var ids := []
 	for u in game.sim.units_of(game.local_player):
 		var view: UnitView = game.unit_views.get(u.id)
-		if view == null or not u.is_deployed():
+		if view == null or not u.is_deployed() or not view.visible:
 			continue
 		var p := view.global_position + Vector3(0, 1, 0)
 		if not game.camera.is_position_behind(p) and rect.has_point(game.camera.unproject_position(p)):
@@ -174,7 +174,7 @@ func pick_unit(screen: Vector2) -> SimUnit:
 	var best_d := INF
 	for u in game.sim.units:
 		var view: UnitView = game.unit_views.get(u.id)
-		if view == null or not u.is_deployed():
+		if view == null or not u.is_deployed() or not view.visible:
 			continue
 		var p := view.global_position + Vector3(0, 1, 0)
 		if game.camera.is_position_behind(p):

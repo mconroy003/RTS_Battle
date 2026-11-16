@@ -89,12 +89,16 @@ func buffered_pos(t: float) -> Vector2:
 	return _samples[_samples.size() - 1][1]
 
 
+## Hidden by fog of war.
+var fogged := false
+
+
 func render(u: SimUnit, alpha: float, t: float, selected: bool) -> void:
 	render_at(_prev.lerp(_cur, alpha), u, t, selected)
 
 
 func render_at(p: Vector2, u: SimUnit, t: float, selected: bool) -> void:
-	visible = u.is_deployed()
+	visible = u.is_deployed() and not fogged
 	var dt := clampf(t - _last_t, 0.0, 0.1)
 	_last_t = t
 	if not visible:
