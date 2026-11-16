@@ -468,7 +468,9 @@ func _rebuild() -> void:
 	_refresh_markers(map)
 	_refresh_props()
 	var warnings := map.validate()
-	_warnings.text = "Ready to play: %d countries, room for %d players." % [countries.size(), MapDef.max_players(to_data())] if warnings.is_empty() else "To fix: " + "   •   ".join(warnings)
+	var regions := map.regions.map(func(r: Dictionary) -> String: return "%s (%d)" % [r.name, r.zones.size()])
+	var region_text := ("   Regions: " + ", ".join(regions)) if not regions.is_empty() else "   No regions yet: a landmass needs 2+ countries to form one."
+	_warnings.text = ("Ready to play: %d countries, room for %d players." % [countries.size(), MapDef.max_players(to_data())] + region_text) if warnings.is_empty() else "To fix: " + "   •   ".join(warnings)
 	_warnings.add_theme_color_override("font_color", UiKit.TEXT if warnings.is_empty() else UiKit.DANGER)
 
 
