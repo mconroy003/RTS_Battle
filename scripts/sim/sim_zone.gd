@@ -20,6 +20,9 @@ var home_of := -1
 var capturer := -1
 var capture_alliance := -1
 var progress := 0.0
+## Region index in map.regions, or -1. Seconds until this country's tower can shoot again.
+var region := -1
+var tower_cd := 0.0
 ## Training queue: [{"type": String, "t": float}]. Only the first item progresses.
 var queue: Array[Dictionary] = []
 ## Where freshly trained land units walk to, and where new boats sail to.

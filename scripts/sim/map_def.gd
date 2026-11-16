@@ -18,6 +18,13 @@ const MAX_PLAYERS := 8
 const CELL := 1.0  # grid resolution in world units
 const PORT_SEARCH := 30  # how far from its capital a port's launch point may be
 
+## Region bonus: this share of the region's countries' income, on top of it.
+const REGION_BONUS := 0.4
+## Free unit each turn for holding a whole region, by region (cycled).
+const SUPPORT_TYPES := ["infantry", "ranged", "heavy"]
+## Painted-map landmasses with more countries than this are split into several regions.
+const REGION_MAX := 4
+
 ## Income per second and neutral defenders, by country tier.
 const TIERS := {
 	1: {"value": 1.5, "guards": ["infantry", "infantry", "ranged"]},
@@ -46,8 +53,14 @@ var land := PackedByteArray()
 var country := PackedInt32Array()
 ## For each country, the countries it shares a land border with.
 var neighbors: Array[PackedInt32Array] = []
+## Regions (Risk "continents"): groups of 2+ neighbouring countries. Hold every country in a
+## region for a bonus: extra gold and a free unit each turn.
+##   [{"name", "zones": PackedInt32Array, "bonus": gold/s, "support": unit type}]
+## Each zone dict also has "region": its index here, or -1.
+var regions: Array[Dictionary] = []
 
 ## Land shapes in map space: [continent, inverse transform] (unit circle / unit square).
+var _continent_names: PackedStringArray = []
 var _blobs: Array = []
 var _bridges: Array = []
 static var _template: MapDef
@@ -77,6 +90,7 @@ static func _for_count(t: MapDef, count: int) -> MapDef:
 	m.land = t.land
 	m.country = t.country
 	m.neighbors = t.neighbors
+	m.regions = t.regions
 	m.zones = t.zones.duplicate(true)
 	m.all_starts = t.all_starts.duplicate()
 	var n := clampi(count, 2, maxi(2, t.all_starts.size()))
@@ -196,6 +210,7 @@ static func from_layout(layout: Node) -> MapDef:
 	for c in layout.get_children():
 		if not (c is Continent):
 			continue
+		m._continent_names.append(str(c.name))
 		for piece in c.get_children():
 			var xf := _relative_transform(piece, layout)
 			if piece is LandBlob:
@@ -347,11 +362,100 @@ func _finish() -> void:
 	neighbors.clear()
 	for i in zones.size():
 		neighbors.append(PackedInt32Array(touching[i].keys()))
+	_build_regions()
 	for i in zones.size():
 		if zones[i].port:
 			var found := _find_port(zones[i].pos)
 			zones[i].port_ok = found != Vector2.INF
 			zones[i].port_pos = found if zones[i].port_ok else zones[i].pos
+
+
+## Group countries into regions: continents for the built-in world, otherwise connected
+## landmasses (split into chunks of neighbours if large). Lone countries get no region.
+func _build_regions() -> void:
+	regions.clear()
+	var groups: Array = []  # [name, [zone ids]]
+	var by_continent := {}
+	for i in zones.size():
+		var c: int = zones[i].get("continent", -1)
+		if c >= 0:
+			if not by_continent.has(c):
+				by_continent[c] = []
+				groups.append([_continent_names[c] if c < _continent_names.size() else "", by_continent[c]])
+			by_continent[c].append(i)
+	if by_continent.is_empty():
+		groups = _landmass_groups()
+	for g in groups:
+		var ids: Array = g[1]
+		for i in ids:
+			zones[i]["region"] = -1
+		if ids.size() < 2:
+			continue
+		var r := regions.size()
+		var value := 0.0
+		for i in ids:
+			value += zones[i].value
+			zones[i]["region"] = r
+		var region_name: String = g[0]
+		if region_name.is_empty() or zones.any(func(z: Dictionary) -> bool: return z.name == region_name):
+			region_name = _region_name(ids)
+		regions.append({
+			"name": region_name, "zones": PackedInt32Array(ids),
+			"bonus": snappedf(value * REGION_BONUS, 0.1), "support": SUPPORT_TYPES[r % SUPPORT_TYPES.size()],
+		})
+	for z in zones:
+		if not z.has("region"):
+			z["region"] = -1
+
+
+## Connected groups of countries (by land border), large ones split into chunks.
+func _landmass_groups() -> Array:
+	var out: Array = []
+	var seen := {}
+	for start in zones.size():
+		if seen.has(start):
+			continue
+		var mass: Array[int] = []
+		var queue: Array[int] = [start]
+		seen[start] = true
+		while not queue.is_empty():
+			var i: int = queue.pop_front()
+			mass.append(i)
+			for n in neighbors[i]:
+				if not seen.has(n):
+					seen[n] = true
+					queue.append(n)
+		# Split big landmasses: grow chunks from the westmost unclaimed country.
+		var left := {}
+		for i in mass:
+			left[i] = true
+		var chunks := ceili(mass.size() / float(REGION_MAX))
+		var target := ceili(mass.size() / float(chunks))
+		while not left.is_empty():
+			var seed: int = left.keys()[0]
+			for i in left:
+				if zones[i].pos.x < zones[seed].pos.x:
+					seed = i
+			var chunk: Array[int] = [seed]
+			left.erase(seed)
+			var grow: Array[int] = [seed]
+			while chunk.size() < target and not grow.is_empty():
+				var i: int = grow.pop_front()
+				for n in neighbors[i]:
+					if left.has(n) and chunk.size() < target:
+						left.erase(n)
+						chunk.append(n)
+						grow.append(n)
+			out.append(["", chunk])
+	return out
+
+
+func _region_name(ids: Array) -> String:
+	var best: int = ids[0]
+	for i in ids:
+		if zones[i].tier > zones[best].tier:
+			best = i
+	return "%s Reach" % zones[best].name
 
 
 static func _wobble(p: Vector2) -> float:

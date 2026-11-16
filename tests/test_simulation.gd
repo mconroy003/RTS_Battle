@@ -34,6 +34,10 @@ func _init() -> void:
 	_test_elimination()
 	_test_alliances()
 	_test_snapshot_mirror()
+	_test_regions()
+	_test_towers()
+	_test_research()
+	_test_capitals_and_victory()
 	_test_full_match_runs(2)
 	_test_full_match_runs(4)
 	print("\n%s (%d failure%s)" % ["PASS" if _failures == 0 else "FAIL", _failures, "" if _failures == 1 else "s"])
@@ -440,6 +444,104 @@ func _test_snapshot_mirror() -> void:
 		biggest = maxi(biggest, c.size())
 		total += c.size()
 	_check(biggest <= 1200, "with %d units every packet stays under 1200 bytes (biggest %d, %d packets, %d bytes total)" % [host.units.size(), biggest, chunks.size(), total])
+
+
+func _test_regions() -> void:
+	print("regions")
+	var m := MapDef.for_players(2)
+	var names := m.regions.map(func(r: Dictionary) -> String: return r.name)
+	_check(names.has("Westmark") and names.has("Eastmark") and m.regions.size() == 4, "the world's continents are regions %s" % [names])
+	_check(m.regions.all(func(r: Dictionary) -> bool: return r.zones.size() >= 2), "lone islands aren't regions")
+	var sim := _duel()
+	var west: int = names.find("Westmark")
+	var region: Dictionary = sim.map.regions[west]
+	for id in region.zones:
+		sim.zones[id].owner = 0
+	sim._catch_up_cache.clear()
+	var expected: float = Simulation.BASE_INCOME + sim.catch_up_bonus(0) + region.bonus
+	for z in sim.zones_of(0):
+		expected += z.value
+	_check(sim.region_owner(west) == 0, "holding every country completes the region")
+	_check(region.bonus > 0.0 and is_equal_approx(sim.income(0), expected), "a complete region pays a bonus (+%.1f gold/s)" % region.bonus)
+	var count_before := _of_type(sim, 0, region.support).size()
+	_run(sim, sim.turn_left() + 0.2)
+	_check(_of_type(sim, 0, region.support).size() == count_before + 1, "each turn the region sends a free %s" % region.support)
+	sim.zones[region.zones[1]].owner = 1
+	_check(sim.region_owner(west) == Simulation.NEUTRAL, "losing one country breaks the region")
+	# Painted maps: landmasses become regions too.
+	var d := m.to_data()
+	var painted := MapDef.from_data(d)
+	_check(painted.regions.size() >= 3 and painted.zones.all(func(z: Dictionary) -> bool: return z.has("region")), "painted maps get regions from their landmasses (%d)" % painted.regions.size())
+
+
+func _test_towers() -> void:
+	print("towers")
+	var sim := _duel()
+	var home := sim.zones[HIGHWOLD]
+	for u in sim.units.duplicate():
+		u.hp = 0.0
+	sim._remove_dead()
+	var raider := sim._add_unit(1, "infantry", home.pos + Vector2(3, 0))
+	var paid := []
+	sim.bounty_earned.connect(func(p: int, amount: int, _at: Vector2) -> void: paid.append(p))
+	_run(sim, 1.0)
+	_check(raider.hp < raider.stats.hp, "a country's tower shoots enemies near its capital")
+	_run(sim, 20.0)
+	_check(not raider.is_alive() and paid == [0], "tower kills pay the country's owner")
+	var off := Simulation.new()
+	off.setup(MapDef.for_players(2), [{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 1}], true, {"towers": false})
+	for u in off.units.duplicate():
+		u.hp = 0.0
+	off._remove_dead()
+	var safe := off._add_unit(1, "infantry", off.zones[HIGHWOLD].pos + Vector2(3, 0))
+	_run(off, 3.0)
+	_check(safe.hp == safe.stats.hp, "towers can be turned off in the lobby")
+
+
+func _test_research() -> void:
+	print("research")
+	var sim := _duel()
+	sim.gold[0] = 1000.0
+	sim.apply_command({"type": "research", "player": 0, "research": "weapons"})
+	_check(sim.gold[0] == 1000.0 - 120.0 and sim.researching.has(0), "research costs gold and takes time")
+	sim.apply_command({"type": "research", "player": 0, "research": "armor"})
+	_check(sim.researching[0].kind == "weapons", "one research project at a time")
+	_run(sim, Simulation.RESEARCH.weapons.time + 0.1)
+	_check(sim.research_level(0, "weapons") == 1 and not sim.researching.has(0), "research finishes")
+	var a: SimUnit = _of_type(sim, 0, "infantry")[0]
+	var b: SimUnit = _of_type(sim, 1, "infantry")[0]
+	b.hp = b.stats.hp
+	sim._attack(a, b)
+	var hit: float = b.stats.hp - b.hp
+	sim.research[0]["weapons"] = 0
+	b.hp = b.stats.hp
+	sim._attack(a, b)
+	var plain: float = b.stats.hp - b.hp
+	_check(is_equal_approx(hit / plain, 1.1), "Weapons 1 adds 10%% damage (%.1f vs %.1f)" % [hit, plain])
+	sim.research[1]["armor"] = 2
+	b.hp = b.stats.hp
+	sim._damage(b, 100.0, a)
+	_check(is_equal_approx(b.stats.hp - b.hp, 80.0), "Armor 2 takes 20% off")
+
+
+func _test_capitals_and_victory() -> void:
+	print("capitals and victory")
+	var sim := _duel()
+	sim.gold[0] = 5000.0
+	for u in _of_type(sim, 0, "hero"):
+		u.hp = 0.0
+	sim._remove_dead()
+	var outpost := sim.zones[WESTMARCH]
+	outpost.owner = 0
+	_check(not sim.can_train(0, "hero", outpost) and sim.can_train(0, "hero", sim.zones[HIGHWOLD]), "heroes train only at capitals")
+	var dom := Simulation.new()
+	dom.setup(MapDef.for_players(2), [{"slot": 0, "alliance": 0}, {"slot": 1, "alliance": 1}], true, {"victory": 0.6})
+	_check(dom.victory_target() == ceili(dom.zones.size() * 0.6), "domination needs 60%% of countries (%d of %d)" % [dom.victory_target(), dom.zones.size()])
+	for i in dom.victory_target():
+		dom.zones[i].owner = 0
+	dom.zones[dom.map.starts[1]].owner = 1
+	dom._check_victory()
+	_check(dom.winner == 0, "holding that many wins")
 
 
 func _test_full_match_runs(n: int) -> void:

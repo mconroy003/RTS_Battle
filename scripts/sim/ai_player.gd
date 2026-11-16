@@ -3,7 +3,8 @@ extends RefCounted
 ## A basic computer opponent for one player seat. It trains at every country it owns,
 ## defends countries being captured, pushes its front line outward (it only attacks
 ## countries bordering land its team already holds, picking valuable, close, lightly
-## defended ones), and ferries troops by sloop to countries it can't walk to, like islands.
+## defended ones, especially ones that complete a region), researches upgrades when it has
+## gold to spare, and ferries troops by sloop to countries it can't walk to, like islands.
 ## It only issues the same commands a human player can.
 
 const EXPEDITION_MIN_COUNTRIES := 3  # don't start sailing until we have a foothold
@@ -33,6 +34,7 @@ func think(dt: float) -> Array[Dictionary]:
 		return cmds
 	_think_timer = 1.0
 	var mine := sim.units_of(player)
+	_research(cmds)
 	_train(cmds)
 	_defend(mine, cmds)
 	_naval(mine, cmds)
@@ -51,7 +53,26 @@ func think(dt: float) -> Array[Dictionary]:
 	return cmds
 
 
-## Keep every owned country busy, front countries first; save up for the hero when needed.
+## Spare gold goes into research: weapons and armor in turn, then fortifications.
+func _research(cmds: Array[Dictionary]) -> void:
+	if sim.researching.has(player) or sim.time < 60.0:
+		return
+	var best := ""
+	for kind in Simulation.RESEARCH_ORDER:
+		if sim.research_level(player, kind) >= Simulation.RESEARCH_MAX:
+			continue
+		var weight := sim.research_level(player, kind) + (0.6 if kind == "forts" else 0.0)
+		if best == "" or weight < sim.research_level(player, best) + (0.6 if best == "forts" else 0.0):
+			best = kind
+	if best == "":
+		return
+	# Only when there's plenty left over for troops.
+	if sim.gold[player] >= sim.research_cost(player, best) + 250.0 and sim.can_research(player, best):
+		cmds.append({"type": "research", "player": player, "research": best})
+
+
+## Keep every owned country busy, front countries first; save up for the hero when needed
+## (heroes train at capitals only).
 func _train(cmds: Array[Dictionary]) -> void:
 	var owned := sim.zones_of(player)
 	var center := sim.map_size / 2.0
@@ -63,7 +84,7 @@ func _train(cmds: Array[Dictionary]) -> void:
 		if z.queue.size() >= 2:
 			continue
 		var type := ""
-		if want_hero and budget >= hero_cost:
+		if want_hero and budget >= hero_cost and sim.can_train(player, "hero", z):
 			type = "hero"
 			want_hero = false
 		elif want_hero and sim.time > 90.0 and budget < hero_cost + 60:
@@ -191,9 +212,25 @@ func _pick_target(wave: Array[SimUnit]) -> SimZone:
 		for al in presence:
 			if al == Simulation.NEUTRAL or al != mine:
 				defenders += presence[al]
+		if z.owner != Simulation.NEUTRAL and sim.options.towers:
+			defenders += 2  # its tower
+		var capital := z.home_of != Simulation.NEUTRAL and z.owner == z.home_of
+		if capital:
+			defenders += 4  # slow to capture, strong tower: only with a real army
 		if defenders * 1.3 + 2 > wave.size():
 			continue  # too strong for us right now
 		var score := z.value * 10.0 - center.distance_to(z.pos) * 0.15 - defenders * 2.0
+		if z.region >= 0:
+			# Finishing (or breaking up an enemy's) region is worth a lot.
+			var region: Dictionary = sim.map.regions[z.region]
+			var have := sim.region_count(z.region, player)
+			if have == region.zones.size() - 1:
+				score += region.bonus * 12.0
+			elif have > 0:
+				score += region.bonus * 3.0
+			var holder := sim.region_owner(z.region)
+			if holder != Simulation.NEUTRAL and sim.are_enemies(holder, player):
+				score += region.bonus * 6.0
 		if score > best_score:
 			best_score = score
 			best = z

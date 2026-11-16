@@ -128,6 +128,11 @@ func _header(sim: Simulation) -> PackedByteArray:
 	for p in sim.players:
 		b.put_8(p)
 		b.put_float(sim.gold.get(p, 0.0))
+		for kind in Simulation.RESEARCH_ORDER:
+			b.put_u8(sim.research_level(p, kind))
+		var r: Dictionary = sim.researching.get(p, {})
+		b.put_u8(Simulation.RESEARCH_ORDER.find(r.kind) if not r.is_empty() else 255)
+		b.put_u16(clampi(int(r.get("t", 0.0) * 100.0), 0, 65535))
 	b.put_u8(sim.zones.size())
 	for z in sim.zones:
 		b.put_8(z.owner)
@@ -181,11 +186,22 @@ static func apply(sim: Simulation, bytes: PackedByteArray) -> Array[int]:
 
 static func _apply_header(sim: Simulation, b: StreamPeerBuffer) -> void:
 	sim.time = b.get_float()
+	sim.turn = int(sim.time / sim.turn_time())
 	var w := b.get_8()
 	var n := b.get_u8()
 	for i in n:
 		var p := b.get_8()
 		sim.gold[p] = b.get_float()
+		var levels := {}
+		for kind in Simulation.RESEARCH_ORDER:
+			levels[kind] = b.get_u8()
+		sim.research[p] = levels
+		var kind_i := b.get_u8()
+		var t := b.get_u16() / 100.0
+		if kind_i < Simulation.RESEARCH_ORDER.size():
+			sim.researching[p] = {"kind": Simulation.RESEARCH_ORDER[kind_i], "t": t}
+		else:
+			sim.researching.erase(p)
 	var zn := b.get_u8()
 	for i in mini(zn, sim.zones.size()):
 		var z := sim.zones[i]

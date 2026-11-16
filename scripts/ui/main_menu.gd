@@ -3,6 +3,17 @@ extends Control
 ## so you can add computer players and set teams before starting.
 
 const TEAM_NAMES := ["Team 1", "Team 2", "Team 3", "Team 4", "Team 5", "Team 6", "Team 7", "Team 8"]
+## Lobby game rules: [option key, label, [[choice label, value], ...], tooltip]
+const GAME_OPTIONS := [
+	["victory", "Victory", [["Conquer every country", 1.0], ["Hold 75% of countries", 0.75], ["Hold 60% of countries", 0.6]],
+		"How much of the map a team must hold to win."],
+	["turn_time", "Turn length", [["45 seconds", 45.0], ["30 seconds", 30.0], ["60 seconds", 60.0]],
+		"Each turn, every complete region sends its owner a free unit."],
+	["towers", "Country towers", [["On", true], ["Off", false]],
+		"Owned countries shoot at enemies near their capital."],
+	["start_gold", "Starting gold", [["Normal (200)", 200.0], ["Rich (500)", 500.0]],
+		"Gold each player starts with."],
+]
 
 var _name_edit: LineEdit
 var _address_edit: LineEdit
@@ -19,6 +30,7 @@ var _settings: SettingsPanel
 var _map_pick: OptionButton
 var _map_label: Label
 var _maps: Array[Dictionary] = []
+var _option_picks := {}  # option key -> OptionButton
 var _camera: Camera3D
 var _t := 0.0
 
@@ -67,6 +79,7 @@ func _ready() -> void:
 
 	Net.roster_changed.connect(_refresh_lobby)
 	Net.map_changed.connect(_refresh_lobby)
+	Net.options_changed.connect(_refresh_lobby)
 	Net.join_failed.connect(_on_join_failed)
 	if has_meta("message"):
 		_status.text = get_meta("message")
@@ -148,6 +161,27 @@ func _build_lobby() -> Control:
 	_map_label = UiKit.label("", 15)
 	_map_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	map_row.add_child(_map_label)
+	var rules := GridContainer.new()
+	rules.columns = 4
+	rules.add_theme_constant_override("h_separation", 10)
+	rules.add_theme_constant_override("v_separation", 6)
+	col.add_child(rules)
+	for opt in GAME_OPTIONS:
+		var key: String = opt[0]
+		var l := UiKit.label(opt[1], 14, UiKit.MUTED)
+		l.tooltip_text = opt[3]
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		rules.add_child(l)
+		var pick := OptionButton.new()
+		pick.focus_mode = Control.FOCUS_NONE
+		pick.tooltip_text = opt[3]
+		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		for choice in opt[2]:
+			pick.add_item(choice[0])
+		pick.item_selected.connect(func(i: int) -> void: Net.set_option(key, opt[2][i][1]))
+		rules.add_child(pick)
+		_option_picks[key] = pick
+	col.add_child(HSeparator.new())
 	_rows = UiKit.vbox(6)
 	col.add_child(_rows)
 	var buttons := UiKit.hbox()
@@ -225,6 +259,13 @@ func _refresh_lobby() -> void:
 	else:
 		_start_btn.tooltip_text = ""
 	_refresh_map_picker(host)
+	for opt in GAME_OPTIONS:
+		var pick: OptionButton = _option_picks[opt[0]]
+		var current: Variant = Net.options.get(opt[0])
+		for i in opt[2].size():
+			if opt[2][i][1] == current:
+				pick.select(i)
+		pick.disabled = not host
 
 
 func _remember_name() -> String:

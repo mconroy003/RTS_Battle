@@ -118,6 +118,10 @@ func _process(delta: float) -> void:
 		return
 	if _mode == "menu":
 		_frames += 1
+		if _frames == 60 and _args.size() > 2 and _args[2] == "lobby":
+			get_tree().current_scene._on_play_offline()
+			Net.add_ai()
+			Net.set_option("victory", 0.75)
 		if _frames == 150:
 			get_viewport().get_texture().get_image().save_png(_args[1])
 			print("saved ", _args[1])

@@ -37,6 +37,11 @@ var stats := {}
 var portraits: Portraits
 ## Offline games pause while the menu is open.
 var paused := false
+## Last seen region owners, research levels and turn, to announce changes
+## (works the same on clients, which only see snapshots).
+var _region_owners: Array[int] = []
+var _seen_research := {}
+var _seen_turn := 0
 ## Knocked out but still watching the match.
 var spectating := false
 var _defeat_shown := false
@@ -104,7 +109,7 @@ func _ready() -> void:
 	sim.bounty_earned.connect(func(p: int, amount: int, _at: Vector2) -> void:
 		if stats.has(p):
 			stats[p].kill_gold += amount)
-	sim.setup(map, Net.sim_roster(), not is_client)
+	sim.setup(map, Net.sim_roster(), not is_client, Net.options)
 	_update_ais()
 	var tints := WorldBuilder.country_tint_meshes(map)
 	for z in sim.zones:
@@ -174,6 +179,7 @@ func _on_snapshot(chunk: PackedByteArray) -> void:
 func _render(alpha: float) -> void:
 	var t := Time.get_ticks_msec() / 1000.0
 	_check_defeat()
+	_announce_changes()
 	Audio.listener_focus = camera.focus
 	Audio.listener_zoom = camera.distance
 	for u in sim.units:
@@ -388,6 +394,42 @@ func _on_bounty(player: int, amount: int, at: Vector2) -> void:
 	if player == local_player:
 		floating_text.append({"pos": at, "text": "+%d" % amount, "t": 0.0})
 		Audio.play("coins", at)
+
+
+## Toasts for regions changing hands, finished research and region reinforcements.
+func _announce_changes() -> void:
+	if _region_owners.size() != sim.map.regions.size():
+		_region_owners.resize(sim.map.regions.size())
+		_region_owners.fill(Simulation.NEUTRAL)
+	for r in sim.map.regions.size():
+		var now := sim.region_owner(r)
+		var was := _region_owners[r]
+		if now == was:
+			continue
+		_region_owners[r] = now
+		var region: Dictionary = sim.map.regions[r]
+		if now == local_player:
+			toast("You hold all of %s: +%.1f gold/s and a free %s every turn!" % [region.name, region.bonus, UnitTypes.get_stats(region.support).name])
+			Audio.play("capture")
+		elif was == local_player:
+			toast("You lost your hold on %s." % region.name)
+		elif now != Simulation.NEUTRAL:
+			toast("%s now holds all of %s." % [player_name(now), region.name])
+	var mine: Dictionary = sim.research.get(local_player, {})
+	for kind in mine:
+		var lvl: int = mine[kind]
+		if lvl > _seen_research.get(kind, 0):
+			toast("%s %d researched." % [Simulation.RESEARCH[kind].name, lvl])
+		_seen_research[kind] = lvl
+	var turn := int(sim.time / sim.turn_time())
+	if turn != _seen_turn:
+		_seen_turn = turn
+		var held := []
+		for r in sim.map.regions.size():
+			if sim.region_owner(r) == local_player:
+				held.append(sim.map.regions[r].name)
+		if not held.is_empty():
+			toast("Turn %d: reinforcements from %s." % [turn + 1, ", ".join(held)])
 
 
 ## You have no countries and no units left, but other sides are still fighting.

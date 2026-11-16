@@ -23,6 +23,9 @@ var in_game := false
 ## The map for the next game: empty = the built-in world, otherwise a painted map's data.
 ## The host picks it; clients learn its name in the lobby and get the full data at start.
 var map_data := {}
+## Game rules chosen in the lobby (see Simulation.DEFAULT_OPTIONS).
+var options := Simulation.DEFAULT_OPTIONS.duplicate()
+signal options_changed
 var map_name := MapDef.BUILTIN_NAME
 signal map_changed
 
@@ -140,9 +143,9 @@ func start_game() -> void:
 	if mode == Mode.CLIENT or roster.size() < 2 or roster.size() > MapDef.max_players(map_data):
 		return
 	if mode == Mode.HOST:
-		_begin.rpc(map_data)
+		_begin.rpc(map_data, options)
 	else:
-		_begin(map_data)
+		_begin(map_data, options)
 
 
 # ---------------------------------------------------------------- in game
@@ -214,9 +217,26 @@ func _sync_map(new_name: String, _players: int) -> void:
 	map_changed.emit()
 
 
+## Host/offline: change a game rule for the next game.
+func set_option(key: String, value: Variant) -> void:
+	if mode == Mode.CLIENT or not Simulation.DEFAULT_OPTIONS.has(key):
+		return
+	options[key] = value
+	options_changed.emit()
+	if mode == Mode.HOST:
+		_sync_options.rpc(options)
+
+
+@rpc("authority", "reliable")
+func _sync_options(new_options: Dictionary) -> void:
+	options = new_options
+	options_changed.emit()
+
+
 @rpc("authority", "call_local", "reliable")
-func _begin(data: Dictionary) -> void:
+func _begin(data: Dictionary, game_options: Dictionary) -> void:
 	map_data = data
+	options = game_options
 	in_game = true
 	get_tree().change_scene_to_file(GAME_SCENE)
 
@@ -268,6 +288,7 @@ func _broadcast_roster() -> void:
 	if mode == Mode.HOST:
 		_sync_roster.rpc(roster)
 		_sync_map.rpc(map_name, MapDef.max_players(map_data))
+		_sync_options.rpc(options)
 
 
 func _add(slot: int, player_name: String, alliance_id: int, ai: bool, peer := 1) -> void:

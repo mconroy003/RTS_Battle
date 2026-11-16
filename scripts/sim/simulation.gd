@@ -16,6 +16,8 @@ signal zone_under_attack(zone: SimZone, attacker: int)
 signal bounty_earned(player: int, amount: int, at: Vector2)
 signal player_eliminated(player: int)
 signal game_over(winning_alliance: int)
+signal turn_started(turn: int)
+signal research_done(player: int, kind: String, level: int)
 
 const TICK := 1.0 / 30.0
 const NEUTRAL := -1
@@ -62,6 +64,24 @@ const MAX_REPATHS := 3
 ## Idle units only walk back to their post when pushed or lured further than this.
 const GUARD_SLACK := 5.0
 const BUCKET := 6.0
+## Countries shoot at enemies near their capital. Capitals hit harder; Fortifications research
+## adds damage and range.
+const TOWER_RANGE := 7.5
+const TOWER_DMG := 12.0
+const TOWER_COOLDOWN := 1.5
+const CAPITAL_TOWER_MULT := 1.5
+## Player-wide research, bought at any country. One project at a time.
+const RESEARCH := {
+	"weapons": {"name": "Weapons", "costs": [120, 200, 300], "time": 24.0, "desc": "+10% damage per level"},
+	"armor": {"name": "Armor", "costs": [120, 200, 300], "time": 24.0, "desc": "-10% damage taken per level"},
+	"forts": {"name": "Fortifications", "costs": [90, 160, 240], "time": 20.0, "desc": "Country towers +50% damage and +1 range per level"},
+}
+const RESEARCH_ORDER := ["weapons", "armor", "forts"]
+const RESEARCH_MAX := 3
+const WEAPONS_PER_LEVEL := 0.10
+const ARMOR_PER_LEVEL := 0.10
+## Lobby options and their defaults. victory: share of all countries an alliance must hold.
+const DEFAULT_OPTIONS := {"turn_time": 45.0, "victory": 1.0, "towers": true, "start_gold": 200.0}
 const START_ARMY := ["heavy", "heavy", "infantry", "infantry", "infantry", "infantry", "hero", "ranged", "ranged", "ranged"]
 
 var map: MapDef
@@ -88,6 +108,12 @@ var _buckets := {}
 var _catch_up_cache := {}
 ## Players currently without a country: player -> time they lost their last one.
 var homeless_since := {}
+var options := DEFAULT_OPTIONS.duplicate()
+var turn := 0
+## {player: {"weapons": level, "armor": level, "forts": level}} and
+## {player: {"kind": String, "t": seconds done}} for the project in progress.
+var research := {}
+var researching := {}
 var eliminated := {}
 var _catch_up_timer := 0.0
 
@@ -96,8 +122,10 @@ var _catch_up_timer := 0.0
 
 ## roster: [{"slot": int, "alliance": int}] in seat order. Clients pass spawn_units = false:
 ## they mirror the host from snapshots and never run the rules.
-func setup(p_map: MapDef, roster: Array, spawn_units := true) -> void:
+func setup(p_map: MapDef, roster: Array, spawn_units := true, p_options := {}) -> void:
 	rng.seed = 20261015
+	options = DEFAULT_OPTIONS.duplicate()
+	options.merge(p_options, true)
 	map = p_map
 	map_size = p_map.size
 	_mirror = not spawn_units
@@ -112,6 +140,7 @@ func setup(p_map: MapDef, roster: Array, spawn_units := true) -> void:
 		z.tier = d.tier
 		z.has_port = d.port
 		z.port_pos = d.port_pos
+		z.region = d.get("region", -1)
 		zones.append(z)
 	for z in zones:
 		z.rally = _default_rally(z)
@@ -120,7 +149,8 @@ func setup(p_map: MapDef, roster: Array, spawn_units := true) -> void:
 		var slot: int = roster[seat].slot
 		players.append(slot)
 		alliance[slot] = roster[seat].alliance
-		gold[slot] = START_GOLD
+		gold[slot] = float(options.start_gold)
+		research[slot] = {"weapons": 0, "armor": 0, "forts": 0}
 		zones[map.starts[seat]].owner = slot
 		zones[map.starts[seat]].home_of = slot
 	if _mirror:
@@ -229,7 +259,59 @@ func income(player: int) -> float:
 	var total := BASE_INCOME
 	for z in zones_of(player):
 		total += z.value
+	for r in map.regions.size():
+		if region_owner(r) == player:
+			total += map.regions[r].bonus
 	return total + catch_up_bonus(player)
+
+
+## The player holding every country in region `r`, or NEUTRAL.
+func region_owner(r: int) -> int:
+	var owner := NEUTRAL
+	for id in map.regions[r].zones:
+		var o := zones[id].owner
+		if o == NEUTRAL or (owner != NEUTRAL and o != owner):
+			return NEUTRAL
+		owner = o
+	return owner
+
+
+## How many of region `r`'s countries `player` holds.
+func region_count(r: int, player: int) -> int:
+	var n := 0
+	for id in map.regions[r].zones:
+		if zones[id].owner == player:
+			n += 1
+	return n
+
+
+func turn_time() -> float:
+	return float(options.turn_time)
+
+
+## Seconds until the next turn (when region support arrives).
+func turn_left() -> float:
+	return turn_time() - fmod(time, turn_time())
+
+
+## Countries an alliance must hold to win.
+func victory_target() -> int:
+	return clampi(ceili(float(options.victory) * zones.size() - 0.001), 1, zones.size())
+
+
+func research_level(player: int, kind: String) -> int:
+	return research.get(player, {}).get(kind, 0)
+
+
+func research_cost(player: int, kind: String) -> int:
+	var lvl := research_level(player, kind)
+	return RESEARCH[kind].costs[lvl] if lvl < RESEARCH_MAX else 0
+
+
+func can_research(player: int, kind: String) -> bool:
+	return RESEARCH.has(kind) and players.has(player) and not researching.has(player) \
+		and research_level(player, kind) < RESEARCH_MAX and gold.get(player, 0.0) >= research_cost(player, kind) \
+		and not zones_of(player).is_empty()
 
 
 ## Extra gold/s for players holding fewer countries than the average player still in the game.
@@ -292,6 +374,8 @@ func can_train(player: int, type: String, zone: SimZone) -> bool:
 		return false
 	if s.unique and has_unit_type(player, type):
 		return false
+	if type == "hero" and zone.home_of == NEUTRAL:
+		return false  # heroes are trained at capitals only
 	return true
 
 
@@ -346,6 +430,7 @@ func land_route_exists(a: Vector2, b: Vector2) -> bool:
 ##   {"type": "stop", "player", "units": [ids]}
 ##   {"type": "train", "player", "unit_type", "zone": id}
 ##   {"type": "rally", "player", "zone": id, "to": Vector2}
+##   {"type": "research", "player", "research": "weapons"/"armor"/"forts"}
 func apply_command(cmd: Dictionary) -> void:
 	var player: int = cmd.get("player", NEUTRAL)
 	if not players.has(player) or _mirror:
@@ -399,6 +484,11 @@ func apply_command(cmd: Dictionary) -> void:
 			if can_train(player, type, z):
 				gold[player] -= UnitTypes.get_stats(type).cost
 				z.queue.append({"type": type, "t": 0.0})
+		"research":
+			var kind := str(cmd.get("research", ""))
+			if can_research(player, kind):
+				gold[player] -= research_cost(player, kind)
+				researching[player] = {"kind": kind, "t": 0.0}
 		"rally":
 			var z := get_zone(int(cmd.get("zone", -1)))
 			if z != null and z.owner == player and to is Vector2:
@@ -433,6 +523,11 @@ func step(dt: float) -> void:
 			_catch_up_cache[p] = _compute_catch_up(p)
 	for p in players:
 		gold[p] += income(p) * dt
+	var now_turn := int(time / turn_time())
+	if now_turn > turn:
+		turn = now_turn
+		_new_turn()
+	_update_research(dt)
 	_update_production(dt)
 	_rebuild_buckets()
 	for u in units:
@@ -444,6 +539,7 @@ func step(dt: float) -> void:
 			if boat != null:
 				u.pos = boat.pos
 	_separate()
+	_update_towers(dt)
 	_update_shots(dt)
 	_remove_dead()
 	_update_zones(dt)
@@ -451,6 +547,77 @@ func step(dt: float) -> void:
 	if _victory_timer <= 0.0:
 		_victory_timer = 0.5
 		_check_victory()
+
+
+## Each turn, every complete region sends its owner a free unit (Risk's "spawn support").
+func _new_turn() -> void:
+	for r in map.regions.size():
+		var owner := region_owner(r)
+		if owner == NEUTRAL:
+			continue
+		var region: Dictionary = map.regions[r]
+		var seat := zones[region.zones[0]]
+		for id in region.zones:
+			var z := zones[id]
+			if z.home_of == owner or (seat.home_of != owner and z.tier > seat.tier):
+				seat = z
+		var count := 2 if region.zones.size() >= 5 else 1
+		for i in count:
+			if army_size(owner) < POP_CAP:
+				_spawn_at(seat, region.support)
+	turn_started.emit(turn)
+
+
+func _update_research(dt: float) -> void:
+	for p in researching.keys():
+		var r: Dictionary = researching[p]
+		r.t += dt
+		if r.t >= RESEARCH[r.kind].time:
+			researching.erase(p)
+			research[p][r.kind] += 1
+			research_done.emit(p, r.kind, research[p][r.kind])
+
+
+func tower_range(z: SimZone) -> float:
+	return TOWER_RANGE + research_level(z.owner, "forts")
+
+
+func tower_damage(z: SimZone) -> float:
+	var dmg := TOWER_DMG * (1.0 + 0.25 * (z.tier - 1)) * (1.0 + 0.5 * research_level(z.owner, "forts"))
+	if z.home_of != NEUTRAL and z.home_of == z.owner:
+		dmg *= CAPITAL_TOWER_MULT
+	return dmg
+
+
+## Owned countries shoot the nearest enemy near their capital.
+func _update_towers(dt: float) -> void:
+	if not options.towers:
+		return
+	for z in zones:
+		if z.owner == NEUTRAL:
+			continue
+		z.tower_cd -= dt
+		if z.tower_cd > 0.0:
+			continue
+		var reach := tower_range(z)
+		var best: SimUnit = null
+		var best_d := reach
+		for e: SimUnit in _nearby(z.pos, reach + 3.0):
+			if not e.is_deployed() or not are_enemies(z.owner, e.owner):
+				continue
+			var d := e.pos.distance_to(z.pos) - e.radius
+			if d < best_d:
+				best_d = d
+				best = e
+		if best == null:
+			continue
+		z.tower_cd = TOWER_COOLDOWN
+		var from := z.pos + Vector2(0, -0.5)
+		shots.append({
+			"id": _new_id(), "from": from, "target": best.id, "src": 0, "owner": z.owner,
+			"dmg": tower_damage(z), "t": 0.0, "dur": maxf(0.15, from.distance_to(best.pos) / SHOT_SPEED),
+			"last": best.pos, "kind": "arrow",
+		})
 
 
 func _update_production(dt: float) -> void:
@@ -754,6 +921,7 @@ func _attack(u: SimUnit, t: SimUnit) -> void:
 		dmg *= UnitTypes.HERO_AURA_MULT
 	if not u.naval and _on_home_ground(u):
 		dmg *= HOME_GROUND_MULT
+	dmg *= 1.0 + WEAPONS_PER_LEVEL * research_level(u.owner, "weapons")
 	u.cooldown = u.stats.cooldown
 	u.swing = 0.22
 	if u.stats.range >= UnitTypes.RANGED_MIN:
@@ -779,8 +947,10 @@ func _hero_near(u: SimUnit) -> bool:
 	return false
 
 
-func _damage(t: SimUnit, dmg: float, src: SimUnit) -> void:
-	t.hp -= dmg
+func _damage(t: SimUnit, dmg: float, src: SimUnit, owner := NEUTRAL) -> void:
+	t.hp -= dmg * (1.0 - ARMOR_PER_LEVEL * research_level(t.owner, "armor"))
+	if src == null and owner != NEUTRAL:
+		t.last_hit_by = owner  # tower kills pay bounty too
 	t.flash = 0.15
 	if src != null:
 		t.last_hit_by = src.owner
@@ -801,7 +971,7 @@ func _update_shots(dt: float) -> void:
 				if s.kind == "heal":
 					tgt.hp = minf(tgt.stats.hp, tgt.hp + s.dmg)
 				else:
-					_damage(tgt, s.dmg, get_unit(s.src))
+					_damage(tgt, s.dmg, get_unit(s.src), s.get("owner", NEUTRAL))
 			shots.remove_at(i)
 
 
@@ -1017,7 +1187,7 @@ func _check_victory() -> void:
 		if u.owner != NEUTRAL:
 			alive[alliance_of(u.owner)] = true
 	for al in holdings:
-		if holdings[al] == zones.size():
+		if holdings[al] >= victory_target():
 			_end(al)
 			return
 	if alive.size() == 1:
