@@ -16,7 +16,7 @@ const DESCRIPTIONS := {
 	"ranged": "Crossbowman. Fragile, attacks from range, can shoot boats. Strong against Heavy.",
 	"heavy": "Slow, tough axeman. Strong against Infantry.",
 	"healer": "Heals the most-wounded ally nearby. Can't attack.",
-	"hero": "One per player. Nearby allies deal +20% damage.",
+	"hero": "One per player, trained at capitals. Nearby allies deal +20% damage.",
 	"sloop": "Fast, unarmed transport. Carries 5 troops.",
 	"galleon": "Slow warship. Carries 10 troops and sinks other boats.",
 }
@@ -27,8 +27,14 @@ var _gold: Label
 var _income: Label
 var _army: Label
 var _countries: Label
+var _turn: Label
+var _research_buttons := []  # [Button, research kind]
+var _research_bar: ProgressBar
+var _research_label: Label
 var _scores: PanelContainer
 var _score_rows: VBoxContainer
+var _scores_key := ""
+var _graph: HistoryGraph
 var _help: PanelContainer
 var _toasts: VBoxContainer
 var _warning: Label
@@ -118,7 +124,10 @@ func _build_top_bar(root: Control) -> void:
 	_income = UiKit.label("", 15, UiKit.MUTED)
 	_army = UiKit.label("", 15)
 	_countries = UiKit.label("", 15)
-	for l in [_income, _army, _countries]:
+	_turn = UiKit.label("", 15, UiKit.GOLD)
+	_turn.tooltip_text = "Each turn, every region you hold completely sends you a free unit."
+	_turn.mouse_filter = Control.MOUSE_FILTER_PASS
+	for l in [_income, _army, _countries, _turn]:
 		l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(l)
 
@@ -238,17 +247,35 @@ func _build_help(root: Control) -> void:
 	_help.add_child(col)
 	col.add_child(UiKit.title("Controls", 16))
 	col.add_child(UiKit.label(
-		"Tap a unit: select it   Double-tap: all of that type on screen\n" +
-		"Hold, then drag: box-select   Army button: select everything\n" +
-		"Tap the map: move there   Tap an enemy: attack it\n" +
-		"Attack move button, then tap: fight along the way\n" +
-		"Tap one of your countries (nothing selected): train there\n" +
-		"Ports train boats: sloop carries 5, galleon carries 10\n" +
-		"Troops selected + tap your boat: board it\n" +
-		"Loaded boat selected + tap land: land the troops\n" +
-		"Group buttons: hold to save, tap to select, tap twice to jump\n" +
-		"Drag: pan   Pinch: zoom   Minimap: jump there\n" +
-		"Back / Deselect: clear the selection", 15, UiKit.MUTED))
+		"Tap a unit: select it   Double-tap: all of that type on screen
+" +
+		"Hold, then drag: box-select   Army button: select everything
+" +
+		"Tap the map: move there   Tap an enemy: attack it
+" +
+		"Attack move button, then tap: fight along the way
+" +
+		"Tap one of your countries (nothing selected): train there
+" +
+		"Ports train boats: sloop carries 5, galleon carries 10
+" +
+		"Troops selected + tap your boat: board it
+" +
+		"Loaded boat selected + tap land: land the troops
+" +
+		"Group buttons: hold to save, tap to select, tap twice to jump
+" +
+		"Drag: pan   Pinch: zoom   Minimap: jump there
+" +
+		"Hold a whole region: bonus gold + a free unit every turn
+" +
+		"Research (country panel): Weapons, Armor, Fortifications
+" +
+		"Heroes train at capitals; countries' towers shoot invaders
+" +
+		"Army limit grows with your countries; sloops are free
+" +
+		"Scores button: send gold to allies   Back: clear selection", 13, UiKit.MUTED))
 
 
 func _build_menu(root: Control) -> void:
@@ -313,11 +340,13 @@ func _build_end_screen(root: Control) -> void:
 	_end_time = UiKit.label("", 15, UiKit.MUTED)
 	_end_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(_end_time)
+	_graph = HistoryGraph.new(game)
 	_end_table = GridContainer.new()
 	_end_table.columns = 6
 	_end_table.add_theme_constant_override("h_separation", 22)
 	_end_table.add_theme_constant_override("v_separation", 6)
 	col.add_child(_end_table)
+	col.add_child(_graph)
 	var buttons := UiKit.hbox(10)
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	col.add_child(buttons)
@@ -347,8 +376,11 @@ func refresh() -> void:
 	var me := game.local_player
 	_gold.text = "%d gold" % int(sim.gold.get(me, 0.0))
 	_income.text = "+%.1f / s" % sim.income(me)
-	_army.text = "Army %d / %d" % [sim.army_size(me), Simulation.POP_CAP]
-	_countries.text = "Countries %d / %d" % [sim.zones_of(me).size(), sim.zones.size()]
+	_army.text = "Army %d / %d" % [sim.army_size(me), sim.supply_cap(me)]
+	_army.tooltip_text = "Army limit: %d + %d per country you hold, up to %d." % [Simulation.SUPPLY_BASE, Simulation.SUPPLY_PER_COUNTRY, Simulation.POP_CAP]
+	_countries.text = "Countries %d / %d" % [sim.zones_of(me).size(), sim.victory_target()]
+	_countries.tooltip_text = "Your team wins by holding %d of the %d countries." % [sim.victory_target(), sim.zones.size()]
+	_turn.text = "Turn %d · %d s" % [int(sim.time / sim.turn_time()) + 1, ceili(sim.turn_left())]
 	_update_warning()
 
 	_timer -= get_process_delta_time()
@@ -384,6 +416,13 @@ func _update_live_bars() -> void:
 		var u := game.sim.get_unit(entry[1])
 		if u != null:
 			(entry[0] as ProgressBar).value = u.hp / u.stats.hp
+	for entry in _research_buttons:
+		var b: Button = entry[0]
+		if is_instance_valid(b):
+			b.disabled = not game.sim.can_research(game.local_player, entry[1])
+	var current: Dictionary = game.sim.researching.get(game.local_player, {})
+	if _research_bar != null and is_instance_valid(_research_bar) and not current.is_empty():
+		_research_bar.value = current.t / Simulation.RESEARCH[current.kind].time
 	if _queue_bar != null and is_instance_valid(_queue_bar):
 		var base := game.training_base()
 		if base != null and not base.queue.is_empty():
@@ -435,6 +474,9 @@ func _refresh_selection() -> void:
 	var key := "%s|%s|%s|%s" % [ids, base.id if base != null else -1, game.base_focused, game.spectating]
 	if base != null:
 		key += "|%s|%d" % [base.queue.map(func(q: Dictionary) -> String: return q.type), base.owner]
+		key += "|%s|%s" % [game.sim.research.get(game.local_player, {}), game.sim.researching.get(game.local_player, {}).get("kind", "")]
+		if base.region >= 0:
+			key += "|r%d" % game.sim.region_count(base.region, game.local_player)
 	if key == _selection_key:
 		return
 	_selection_key = key
@@ -442,6 +484,8 @@ func _refresh_selection() -> void:
 		c.queue_free()
 	_bars.clear()
 	_queue_bar = null
+	_research_buttons.clear()
+	_research_bar = null
 	if game.spectating:
 		_selection.add_child(UiKit.label("You're watching the rest of the battle. Pan around or use the minimap to follow the fighting.", 15, UiKit.MUTED))
 	elif ids.size() == 1:
@@ -520,8 +564,27 @@ func _country_card(z: SimZone) -> void:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(col)
 	col.add_child(UiKit.title(z.name, 22))
+	var sim := game.sim
 	var tier_name: String = ["", "Outer country", "Middle country", "Great prize"][clampi(z.tier, 1, 3)]
-	col.add_child(UiKit.label("%s · +%.1f gold / s%s" % [tier_name, z.value, " · Port" if z.has_port else ""], 14))
+	var facts := ["%s · +%.1f gold / s" % [tier_name, z.value]]
+	if z.has_port:
+		facts.append("Port")
+	if z.home_of != Simulation.NEUTRAL:
+		facts.append("Capital: trains heroes")
+	if sim.options.towers:
+		facts.append("Tower %d dmg, range %.1f" % [roundi(sim.tower_damage(z)), sim.tower_range(z)])
+	col.add_child(UiKit.label(" · ".join(facts), 14))
+	if z.region >= 0:
+		var region: Dictionary = sim.map.regions[z.region]
+		var have := sim.region_count(z.region, game.local_player)
+		var support: String = UnitTypes.get_stats(region.support).name
+		var text := ""
+		if have == region.zones.size():
+			text = "%s held: +%.1f gold/s and a free %s every turn." % [region.name, region.bonus, support]
+		else:
+			text = "%s: you hold %d of %d. Hold them all for +%.1f gold/s and a free %s every turn." % [region.name, have, region.zones.size(), region.bonus, support]
+		col.add_child(UiKit.label(text, 13, UiKit.GOLD if have == region.zones.size() else UiKit.MUTED))
+	_research_row(col)
 	if z.queue.is_empty():
 		col.add_child(UiKit.label("Nothing training. Tap a unit on the right to train it.", 13, UiKit.MUTED))
 	else:
@@ -541,6 +604,41 @@ func _country_card(z: SimZone) -> void:
 	rally.custom_minimum_size = Vector2(170, 44)
 	rally.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	col.add_child(rally)
+
+
+## Weapons / Armor / Fortifications: one project at a time, for your whole army.
+func _research_row(col: Control) -> void:
+	var sim := game.sim
+	var me := game.local_player
+	var row := UiKit.hbox(6)
+	col.add_child(row)
+	var current: Dictionary = sim.researching.get(me, {})
+	for kind in Simulation.RESEARCH_ORDER:
+		var info: Dictionary = Simulation.RESEARCH[kind]
+		var lvl := sim.research_level(me, kind)
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_size_override("font_size", 13)
+		b.custom_minimum_size = Vector2(118, 40)
+		if lvl >= Simulation.RESEARCH_MAX:
+			b.text = "%s %d (max)" % [info.name, lvl]
+		else:
+			b.text = "%s %d  ·  %dg" % [info.name, lvl + 1, sim.research_cost(me, kind)]
+		b.tooltip_text = "%s level %d of %d\n%s\n%d s to research. One project at a time." % [info.name, lvl, Simulation.RESEARCH_MAX, info.desc, info.time]
+		b.pressed.connect(func() -> void:
+			Audio.play("click")
+			game.issue({"type": "research", "research": kind}))
+		row.add_child(b)
+		_research_buttons.append([b, kind])
+	if not current.is_empty():
+		var progress := UiKit.hbox(6)
+		col.add_child(progress)
+		_research_label = UiKit.label("Researching %s %d" % [Simulation.RESEARCH[current.kind].name, sim.research_level(me, current.kind) + 1], 12, UiKit.MUTED)
+		progress.add_child(_research_label)
+		_research_bar = UiKit.bar(UiKit.GOLD, 6)
+		_research_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_research_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		progress.add_child(_research_bar)
 
 
 func _portrait(type: String, owner: int, size: Vector2) -> TextureRect:
@@ -628,20 +726,46 @@ func _corner_label(b: Control, text: String, at: Vector2, color := Color.WHITE) 
 
 func _refresh_scores() -> void:
 	var sim := game.sim
+	var rows := []
+	for slot in sim.players:
+		var count := sim.zones_of(slot).size()
+		var out := sim.eliminated.has(slot) or (count == 0 and sim.units_of(slot).is_empty())
+		var relation := "you" if slot == game.local_player else ("ally" if not sim.are_enemies(slot, game.local_player) else "")
+		var text := "%s%s · %s" % [game.player_name(slot), " (%s)" % relation if relation != "" else "", "defeated" if out else "%d countr%s" % [count, "y" if count == 1 else "ies"]]
+		if not out:
+			text += " · +%.1f/s" % sim.income(slot)
+			var held := []
+			for r in sim.map.regions.size():
+				if sim.region_owner(r) == slot:
+					held.append(sim.map.regions[r].name)
+			if not held.is_empty():
+				text += " · " + ", ".join(held)
+			var lv: Dictionary = sim.research.get(slot, {})
+			if lv.values().any(func(v: int) -> bool: return v > 0):
+				text += " · W%d A%d F%d" % [lv.get("weapons", 0), lv.get("armor", 0), lv.get("forts", 0)]
+		rows.append([slot, text, out])
+	# Only rebuild when something changed, so the Send gold buttons stay clickable.
+	var key := str(rows)
+	if key == _scores_key:
+		return
+	_scores_key = key
 	for c in _score_rows.get_children():
 		c.queue_free()
-	for slot in sim.players:
+	for entry in rows:
+		var slot: int = entry[0]
+		var out: bool = entry[2]
 		var row := UiKit.hbox(8)
 		var swatch := ColorRect.new()
 		swatch.color = Palette.player_color(slot)
 		swatch.custom_minimum_size = Vector2(12, 12)
 		swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(swatch)
-		var count := sim.zones_of(slot).size()
-		var out := sim.eliminated.has(slot) or (count == 0 and sim.units_of(slot).is_empty())
-		var relation := "you" if slot == game.local_player else ("ally" if not sim.are_enemies(slot, game.local_player) else "")
-		var text := "%s%s · %s" % [game.player_name(slot), " (%s)" % relation if relation != "" else "", "defeated" if out else "%d countr%s" % [count, "y" if count == 1 else "ies"]]
-		row.add_child(UiKit.label(text, 13, UiKit.MUTED if out else UiKit.TEXT))
+		row.add_child(UiKit.label(entry[1], 13, UiKit.MUTED if out else UiKit.TEXT))
+		if slot != game.local_player and not out and not sim.are_enemies(slot, game.local_player) and not game.spectating:
+			var give := UiKit.button("Send %d gold" % Simulation.TRIBUTE_STEP, game.send_tribute.bind(slot))
+			give.custom_minimum_size = Vector2(0, 26)
+			give.add_theme_font_size_override("font_size", 12)
+			row.add_child(give)
 		_score_rows.add_child(row)
 
 
@@ -685,6 +809,7 @@ func show_end(won: bool, can_replay: bool) -> void:
 	_watch_btn.visible = false
 	_spectating.visible = false
 	_fill_stats()
+	_graph.queue_redraw()
 	_again_btn.visible = can_replay
 	_end_screen.visible = true
 
@@ -701,6 +826,7 @@ func show_defeated(allies_fighting: bool) -> void:
 	_watch_btn.visible = true
 	_again_btn.visible = false
 	_fill_stats()
+	_graph.queue_redraw()
 	_end_screen.visible = true
 
 
@@ -714,7 +840,7 @@ func _fill_stats() -> void:
 	_end_time.text = "Game length %d:%02d" % [minutes, int(game.sim.time) % 60]
 	for c in _end_table.get_children():
 		c.queue_free()
-	for h in ["Player", "Countries", "Trained", "Kills", "Lost", "Kill gold"]:
+	for h in ["Player", "Countries", "Trained", "Kills", "Lost", "Gold won"]:
 		_end_table.add_child(UiKit.label(h, 13, UiKit.MUTED))
 	for slot in game.sim.players:
 		var st: Dictionary = game.stats.get(slot, {})

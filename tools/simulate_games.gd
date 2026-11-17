@@ -27,12 +27,13 @@ class TracedSim extends Simulation:
 	var damage_by_type := {}  # attacker type -> damage dealt
 	var kills_by_type := {}  # killer type -> kills
 
-	func _damage(t: SimUnit, dmg: float, src: SimUnit) -> void:
-		if src != null:
-			damage_by_type[src.type] = damage_by_type.get(src.type, 0.0) + minf(dmg, maxf(t.hp, 0.0))
+	func _damage(t: SimUnit, dmg: float, src: SimUnit, owner := NEUTRAL) -> void:
+		var by := src.type if src != null else ("tower" if owner != NEUTRAL else "")
+		if by != "":
+			damage_by_type[by] = damage_by_type.get(by, 0.0) + minf(dmg, maxf(t.hp, 0.0))
 			if t.hp > 0.0 and t.hp - dmg <= 0.0:
-				kills_by_type[src.type] = kills_by_type.get(src.type, 0) + 1
-		super._damage(t, dmg, src)
+				kills_by_type[by] = kills_by_type.get(by, 0) + 1
+		super._damage(t, dmg, src, owner)
 
 
 func _init() -> void:

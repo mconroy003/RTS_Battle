@@ -170,30 +170,39 @@ static func country_tint_meshes(map: MapDef) -> Array[ArrayMesh]:
 
 ## Dark strips along every edge where two countries meet.
 static func _borders(root: Node3D, map: MapDef) -> void:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	st.set_normal(Vector3.UP)
-	var h := BORDER_WIDTH / 2.0
+	# Country borders thin and dark; where two regions meet, wide and golden.
+	var thin := SurfaceTool.new()
+	var wide := SurfaceTool.new()
+	for st in [thin, wide]:
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st.set_normal(Vector3.UP)
 	var c := MapDef.CELL
+	var region_of := func(id: int) -> int: return map.zones[id].get("region", -1)
 	for y in map.rows:
 		for x in map.cols:
 			var id := map.country[y * map.cols + x]
 			if id < 0:
 				continue
-			if x + 1 < map.cols:
-				var right := map.country[y * map.cols + x + 1]
-				if right >= 0 and right != id:
+			for n in [[x + 1, y], [x, y + 1]]:
+				if n[0] >= map.cols or n[1] >= map.rows:
+					continue
+				var other := map.country[n[1] * map.cols + n[0]]
+				if other < 0 or other == id:
+					continue
+				var between: bool = region_of.call(id) != region_of.call(other)
+				var h := BORDER_WIDTH * (1.6 if between else 1.0) / 2.0
+				var st: SurfaceTool = wide if between else thin
+				if n[0] != x:
 					_quad(st, Vector2((x + 1) * c - h, y * c), Vector2((x + 1) * c + h, (y + 1) * c))
-			if y + 1 < map.rows:
-				var down := map.country[(y + 1) * map.cols + x]
-				if down >= 0 and down != id:
+				else:
 					_quad(st, Vector2(x * c, (y + 1) * c - h), Vector2((x + 1) * c, (y + 1) * c + h))
-	var borders := MeshInstance3D.new()
-	borders.name = "Borders"
-	borders.mesh = st.commit()
-	borders.material_override = Palette.flat(Color("2b2118"), 0.8)
-	borders.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(borders)
+	for pair in [[thin, "Borders", Color("2b2118"), 0.8], [wide, "RegionBorders", Color("c9a24a"), 0.9]]:
+		var mesh := MeshInstance3D.new()
+		mesh.name = pair[1]
+		mesh.mesh = (pair[0] as SurfaceTool).commit()
+		mesh.material_override = Palette.flat(pair[2], pair[3])
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mesh)
 
 
 static func _quad(st: SurfaceTool, a: Vector2, b: Vector2) -> void:

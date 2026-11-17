@@ -19,9 +19,22 @@ Risk-style territory. No base building or workers: capture countries by holding 
 inside their borders, earn gold from the land you hold and from kills, and train
 troops at any country you own. Coastal countries have ports for sloops and galleons.
 
-- 2-8 players, teams or free-for-all, against people or computer players
+- 2-8 players, teams or free-for-all, against people or computer players (easy / normal / hard)
 - One player hosts (the host is the server); friends join by IP
 - Map editor: paint land and sea, place countries, save, and play your maps
+
+### Risk rules (inspired by the Warcraft III Risk maps)
+
+- **Regions**: countries are grouped into regions (the built-in world's continents; painted
+  maps group each landmass). Hold a whole region for bonus gold and a free unit every turn.
+- **Turns** (45 s by default) pace the region reinforcements; the timer is in the top bar.
+- **Supply**: your army limit is 20 + 4 per country you hold (up to 50). Sloops are free.
+- **Towers**: every country you own shoots invaders near its capital; capitals hit harder.
+- **Research**: Weapons, Armor and Fortifications, three levels each, one project at a time.
+- **Capitals** train heroes. Taking an enemy's country pays plunder (double for a capital).
+- **Allies** can send each other gold from the scoreboard (F2).
+- **Lobby rules**: victory (hold 75% / 60% / every country), turn length, towers on/off,
+  starting gold, and fog of war.
 
 ## Running it
 
@@ -45,6 +58,8 @@ troops at any country you own. Coastal countries have ports for sloops and galle
 
 ```
 Godot_console --headless --path . -s res://tests/test_simulation.gd
+Godot_console --headless --path . -s res://tools/simulate_games.gd   # 10 AI matches, balance report
+Godot_console --headless --path . -s res://tools/ai_levels.gd        # difficulty win rates
 ```
 
 ## Credits

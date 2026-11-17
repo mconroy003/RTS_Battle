@@ -16,6 +16,9 @@ func _process(_delta: float) -> void:
 	queue_redraw()
 
 
+var _region_spots := {}
+
+
 func _draw() -> void:
 	if game.sim == null:
 		return
@@ -32,13 +35,30 @@ func _draw() -> void:
 			var who := "You are" if z.capturer == game.local_player else "%s is" % game.player_name(z.capturer)
 			_text_centered(font, s + Vector2(0, 32), "%s capturing · %d%%" % [who, int(z.progress * 100)], 13, Palette.player_color(z.capturer, "light"))
 
+	# Zoomed out: region names over their countries, with the bonus and who holds them.
+	if cam.distance > 85.0:
+		for r in game.sim.map.regions.size():
+			var region: Dictionary = game.sim.map.regions[r]
+			var mid := _region_spot(r)
+			var p := Vector3(mid.x, 0, mid.y)
+			if cam.is_position_behind(p):
+				continue
+			var s := cam.unproject_position(p)
+			var holder := game.sim.region_owner(r)
+			var color := Palette.player_color(holder, "light") if holder != Simulation.NEUTRAL else Color(1, 0.92, 0.7)
+			_text_centered(font, s, region.name.to_upper(), 22, color)
+			var line := "+%.1f gold/s · free %s each turn" % [region.bonus, UnitTypes.get_stats(region.support).name]
+			if holder != Simulation.NEUTRAL:
+				line = "held by %s · %s" % [game.player_name(holder), line]
+			_text_centered(font, s + Vector2(0, 20), line, 13, Palette.GOLD)
+
 	for u in game.sim.units:
 		var hp_max: float = u.stats.hp
 		var selected := game.selected.has(u.id)
 		if not selected and u.hp >= hp_max:
 			continue
 		var view: UnitView = game.unit_views.get(u.id)
-		if view == null or not u.is_deployed() or cam.is_position_behind(view.head_position()):
+		if view == null or not u.is_deployed() or not view.visible or cam.is_position_behind(view.head_position()):
 			continue
 		var s := cam.unproject_position(view.head_position())
 		var edge := cam.unproject_position(view.head_position() + Vector3(u.radius, 0, 0))
@@ -67,6 +87,37 @@ func _draw() -> void:
 		var r := Rect2(input.drag_start, Vector2.ZERO).expand(input.drag_end)
 		draw_rect(r, Color(Palette.SELECT, 0.12))
 		draw_rect(r, Palette.SELECT, false, 1.0)
+
+
+## Where to write a region's name: the middle of its land, nudged away from capitals
+## (which have their own labels). Worked out once per region.
+func _region_spot(r: int) -> Vector2:
+	if _region_spots.has(r):
+		return _region_spots[r]
+	var map := game.sim.map
+	var ids: PackedInt32Array = map.regions[r].zones
+	var sum := Vector2.ZERO
+	var n := 0
+	for y in range(0, map.rows, 2):
+		for x in range(0, map.cols, 2):
+			if ids.has(map.country[y * map.cols + x]):
+				sum += map.cell_center(Vector2i(x, y))
+				n += 1
+	var mid := sum / maxi(1, n)
+	var best := mid
+	var best_gap := -1.0
+	for off in [Vector2.ZERO, Vector2(0, 9), Vector2(0, -9), Vector2(10, 0), Vector2(-10, 0), Vector2(0, 16), Vector2(0, -16)]:
+		var p: Vector2 = mid + off
+		if map.country_at(p) < 0 or not ids.has(map.country_at(p)):
+			continue
+		var gap := INF
+		for z in game.sim.zones:
+			gap = minf(gap, absf(z.pos.y + 1.0 - p.y) * 2.0 + absf(z.pos.x - p.x) * 0.5)
+		if gap > best_gap + 2.0:
+			best_gap = gap
+			best = p
+	_region_spots[r] = best
+	return best
 
 
 func _text_centered(font: Font, at: Vector2, text: String, size: int, color: Color) -> void:

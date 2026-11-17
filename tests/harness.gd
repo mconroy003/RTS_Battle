@@ -23,7 +23,7 @@ func _ready() -> void:
 	Settings.edge_pan_pixels = 0.0  # the test window's mouse must not scroll the camera
 	Settings.unit_models = "classic" if _args.has("classic") else "kaykit"
 	_detach.call_deferred()
-	get_tree().create_timer(150.0 if _args.has("demo") else 30.0).timeout.connect(func() -> void:
+	get_tree().create_timer(150.0 if _args.has("demo") else (60.0 if _args.has("longend") else 30.0), true, false, true).timeout.connect(func() -> void:
 		print("[%s] TIMEOUT roster=%s" % [_mode, Net.roster])
 		get_tree().quit(1))
 	match _mode:
@@ -44,6 +44,10 @@ func _ready() -> void:
 		_:
 			var ais := int(_args[2]) - 1 if _args.size() > 2 else 1
 			Net.start_offline("Tester", ais)
+			if _args.has("fog"):
+				Net.set_option("fog", true)
+			if _args.has("longend"):
+				Engine.time_scale = 8.0  # play a few minutes quickly, then show the end screen
 			get_tree().create_timer(0.2).timeout.connect(Net.start_game)
 
 
@@ -119,6 +123,10 @@ func _process(delta: float) -> void:
 		return
 	if _mode == "menu":
 		_frames += 1
+		if _frames == 60 and _args.size() > 2 and _args[2] == "lobby":
+			get_tree().current_scene._on_play_offline()
+			Net.add_ai()
+			Net.set_option("victory", 0.75)
 		if _frames == 150:
 			get_viewport().get_texture().get_image().save_png(_args[1])
 			print("saved ", _args[1])
@@ -199,6 +207,15 @@ func _screenshot_step(game: Game) -> void:
 		if _frames == int(_args[4]) if _args.size() > 4 else 140:
 			get_viewport().get_texture().get_image().save_png(_args[1])
 			print("saved ", _args[1])
+			get_tree().quit(0)
+		return
+	if _args.has("longend"):
+		if _frames == 1500:
+			Engine.time_scale = 1.0
+			game.hud.show_end(true, true)
+		if _frames == 1530:
+			get_viewport().get_texture().get_image().save_png(_args[1])
+			print("saved %s after %.0f game seconds" % [_args[1], game.sim.time])
 			get_tree().quit(0)
 		return
 	if _frames == 20:

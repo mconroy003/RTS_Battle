@@ -37,9 +37,19 @@ var floating_text: Array[Dictionary] = []
 
 ## Stats for the end screen: player -> {"trained", "kills", "lost", "captured", "kill_gold"}.
 var stats := {}
+## Countries held per player, sampled every few seconds, for the end-of-game graph.
+var history: Array[Dictionary] = []
+const HISTORY_EVERY := 5.0
+## Fog of war (lobby option), or null.
+var fog: Fog
 var portraits: Portraits
 ## Offline games pause while the menu is open.
 var paused := false
+## Last seen region owners, research levels and turn, to announce changes
+## (works the same on clients, which only see snapshots).
+var _region_owners: Array[int] = []
+var _seen_research := {}
+var _seen_turn := 0
 ## Knocked out but still watching the match.
 var spectating := false
 var _defeat_shown := false
@@ -107,8 +117,21 @@ func _ready() -> void:
 	sim.bounty_earned.connect(func(p: int, amount: int, _at: Vector2) -> void:
 		if stats.has(p):
 			stats[p].kill_gold += amount)
-	sim.setup(map, Net.sim_roster(), not is_client)
+	sim.setup(map, Net.sim_roster(), not is_client, Net.options)
 	_update_ais()
+	sim.plundered.connect(func(p: int, amount: int, z: SimZone) -> void:
+		if stats.has(p):
+			stats[p].kill_gold += amount
+		if p == local_player:
+			floating_text.append({"pos": z.pos, "text": "+%d plunder" % amount, "t": 0.0})
+			Audio.play("coins", z.pos))
+	sim.tribute_sent.connect(func(from: int, to: int, amount: int) -> void:
+		if to == local_player:
+			toast("%s sent you %d gold." % [player_name(from), amount])
+			Audio.play("coins"))
+	if sim.options.fog:
+		fog = Fog.new(self)
+		_match_root.add_child(fog)
 	var tints := WorldBuilder.country_tint_meshes(map)
 	for z in sim.zones:
 		var zv := ZoneView.new()
@@ -178,10 +201,17 @@ func _on_snapshot(chunk: PackedByteArray) -> void:
 func _render(alpha: float) -> void:
 	var t := clock
 	_check_defeat()
+	_announce_changes()
 	Audio.listener_focus = camera.focus
 	Audio.listener_zoom = camera.distance
+	if history.is_empty() or sim.time >= history.size() * HISTORY_EVERY:
+		var sample := {}
+		for p in sim.players:
+			sample[p] = sim.zones_of(p).size()
+		history.append(sample)
 	for u in sim.units:
 		var view: UnitView = unit_views[u.id]
+		view.fogged = not can_see(u)
 		if is_client:
 			view.render_at(view.buffered_pos(t - INTERP_DELAY), u, t, selected.has(u.id))
 		else:
@@ -202,7 +232,7 @@ func _update_ais() -> void:
 	for slot in Net.roster:
 		var p: Dictionary = Net.roster[slot]
 		if p.ai and not ais.has(slot) and sim.players.has(slot):
-			ais[slot] = AiPlayer.new(sim, slot)
+			ais[slot] = AiPlayer.new(sim, slot, p.get("level", "normal"))
 			if not p.name.begins_with("Computer"):
 				toast("%s left. The computer takes over their army." % p.name.trim_suffix(" (left)"))
 
@@ -394,6 +424,42 @@ func _on_bounty(player: int, amount: int, at: Vector2) -> void:
 		Audio.play("coins", at)
 
 
+## Toasts for regions changing hands, finished research and region reinforcements.
+func _announce_changes() -> void:
+	if _region_owners.size() != sim.map.regions.size():
+		_region_owners.resize(sim.map.regions.size())
+		_region_owners.fill(Simulation.NEUTRAL)
+	for r in sim.map.regions.size():
+		var now := sim.region_owner(r)
+		var was := _region_owners[r]
+		if now == was:
+			continue
+		_region_owners[r] = now
+		var region: Dictionary = sim.map.regions[r]
+		if now == local_player:
+			toast("You hold all of %s: +%.1f gold/s and a free %s every turn!" % [region.name, region.bonus, UnitTypes.get_stats(region.support).name])
+			Audio.play("capture")
+		elif was == local_player:
+			toast("You lost your hold on %s." % region.name)
+		elif now != Simulation.NEUTRAL:
+			toast("%s now holds all of %s." % [player_name(now), region.name])
+	var mine: Dictionary = sim.research.get(local_player, {})
+	for kind in mine:
+		var lvl: int = mine[kind]
+		if lvl > _seen_research.get(kind, 0):
+			toast("%s %d researched." % [Simulation.RESEARCH[kind].name, lvl])
+		_seen_research[kind] = lvl
+	var turn := int(sim.time / sim.turn_time())
+	if turn != _seen_turn:
+		_seen_turn = turn
+		var held := []
+		for r in sim.map.regions.size():
+			if sim.region_owner(r) == local_player:
+				held.append(sim.map.regions[r].name)
+		if not held.is_empty():
+			toast("Turn %d: reinforcements from %s." % [turn + 1, ", ".join(held)])
+
+
 ## You have no countries and no units left, but other sides are still fighting.
 func _check_defeat() -> void:
 	if _defeat_shown or sim.winner != Simulation.NO_WINNER or sim.time < 2.0:
@@ -414,6 +480,27 @@ func _check_defeat() -> void:
 func spectate() -> void:
 	spectating = true
 	hud.show_spectating()
+	if fog != null:
+		fog.visible = false
+
+
+## Whether the local player can see this unit (always, without fog of war).
+func can_see(u: SimUnit) -> bool:
+	if fog == null or spectating or sim.winner != Simulation.NO_WINNER:
+		return true
+	if u.owner != Simulation.NEUTRAL and not sim.are_enemies(u.owner, local_player):
+		return true
+	return fog.visible_at(u.pos)
+
+
+## Send gold to an ally.
+func send_tribute(to: int) -> void:
+	var amount := mini(Simulation.TRIBUTE_STEP, int(sim.gold.get(local_player, 0.0)))
+	if amount <= 0:
+		return
+	issue({"type": "tribute", "to": to, "amount": amount})
+	toast("Sent %d gold to %s." % [amount, player_name(to)])
+	Audio.play("coins")
 
 
 func _on_game_over(winning_alliance: int) -> void:
@@ -444,6 +531,7 @@ func _render_arrows() -> void:
 			_match_root.add_child(arrow)
 			_arrows[s.id] = arrow
 		var p: float = minf(1.0, s.t / s.dur)
+		arrow.visible = fog == null or spectating or fog.visible_at(s.from) or fog.visible_at(s.last)
 		var here := _arc_point(s.from, s.last, p, s.kind == "cannon")
 		var ahead := _arc_point(s.from, s.last, minf(1.0, p + 0.05), s.kind == "cannon")
 		arrow.position = here
